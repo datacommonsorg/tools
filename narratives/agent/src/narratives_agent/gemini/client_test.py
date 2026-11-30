@@ -161,7 +161,7 @@ def gemini(monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakeGemini]:
 
 
 def _response_json(
-    parts: list[dict[str, Any]], usage: dict[str, int] | None = None
+    parts: list[dict[str, Any]], usage: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Returns a REST generateContent response body."""
     body: dict[str, Any] = {
@@ -1859,6 +1859,32 @@ async def test_async_gemini_thought_streaming_records_token_call_record(
 type _StreamStep = types.GenerateContentResponse | Exception | Literal["wait"]
 
 _USAGE_COUNTS = TokenCounts(prompt=11, candidates=7, thoughts=5, total=23)
+_RICH_USAGE: dict[str, Any] = {
+    "promptTokenCount": 120,
+    "cachedContentTokenCount": 80,
+    "candidatesTokenCount": 30,
+    "thoughtsTokenCount": 10,
+    "toolUsePromptTokenCount": 25,
+    "totalTokenCount": 185,
+    "trafficType": "ON_DEMAND",
+}
+_RICH_COUNTS = TokenCounts(
+    prompt=120,
+    candidates=30,
+    thoughts=10,
+    total=185,
+    cached_content=80,
+    tool_use_prompt=25,
+)
+
+
+def _make_usage_chunk(
+    metadata: types.GenerateContentResponseUsageMetadata,
+) -> types.GenerateContentResponse:
+    """Returns one streamed text chunk carrying `metadata`."""
+    chunk = _make_chunk(has_usage=False)
+    chunk.usage_metadata = metadata
+    return chunk
 
 
 def _make_chunk(*, has_usage: bool) -> types.GenerateContentResponse:
@@ -1886,7 +1912,7 @@ def _make_chunk_without_counts() -> types.GenerateContentResponse:
     """Returns one streamed text chunk whose usage object lacks token counts.
 
     Vertex AI sends such a chunk before the last chunk of a stream: its
-    usage object holds the traffic type and does not hold any of the four
+    usage object holds the traffic type and does not hold any of the six
     token counts.
     """
     return types.GenerateContentResponse(
@@ -2068,7 +2094,7 @@ async def test_a_stream_cut_off_before_its_counts_is_counted_as_interrupted(
     #   fails after a first chunk without token counts, or the caller is
     #   canceled while it waits for the first chunk or for a later chunk. In
     #   the last two cases each chunk carries a usage object that holds the
-    #   traffic type and does not hold any of the four counts, as on Vertex AI.
+    #   traffic type and does not hold any of the six counts, as on Vertex AI.
     # Expectation: The call is counted once as an interrupted stream. It
     #   does not add to the token totals, and it is not listed in `calls`.
     usage = await _run_scripted_call(monkeypatch, mode, list(steps))
@@ -2101,7 +2127,7 @@ async def test_a_stream_that_was_not_cut_off_is_not_counted_as_interrupted(
     # Situation: On the discovery path and on the synthesis path, the
     #   request fails before its first chunk arrives, or the stream runs to
     #   its end and never reports token counts. In the last case its only
-    #   chunk carries a usage object that does not hold any of the four counts.
+    #   chunk carries a usage object that does not hold any of the six counts.
     # Expectation: The call is not counted as an interrupted stream, and it
     #   is not counted anywhere else.
     usage = await _run_scripted_call(monkeypatch, mode, list(steps))
@@ -2112,19 +2138,22 @@ async def test_a_stream_that_was_not_cut_off_is_not_counted_as_interrupted(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", _STREAMED_MODES)
 @pytest.mark.parametrize(
-    "steps",
+    ("steps", "expected_traffic_type"),
     [
-        pytest.param([_make_chunk(has_usage=True)], id="stream_ends"),
+        pytest.param([_make_chunk(has_usage=True)], None, id="stream_ends"),
         pytest.param(
             [_make_chunk(has_usage=True), "wait"],
+            None,
             id="canceled_after_the_counts",
         ),
         pytest.param(
             [_make_chunk(has_usage=True), RuntimeError("connection reset")],
+            None,
             id="error_after_the_counts",
         ),
         pytest.param(
             [_make_chunk_without_counts(), _make_chunk(has_usage=True)],
+            "ON_DEMAND",
             id="counts_after_a_usage_object_without_counts",
         ),
         pytest.param(
@@ -2133,21 +2162,40 @@ async def test_a_stream_that_was_not_cut_off_is_not_counted_as_interrupted(
                 _make_chunk(has_usage=True),
                 "wait",
             ],
+            "ON_DEMAND",
             id="canceled_after_counts_that_followed_an_empty_usage_object",
+        ),
+        pytest.param(
+            [
+                _make_usage_chunk(
+                    types.GenerateContentResponseUsageMetadata(
+                        prompt_token_count=5,
+                        total_token_count=5,
+                        traffic_type=types.TrafficType.ON_DEMAND,
+                    )
+                ),
+                _make_chunk(has_usage=True),
+            ],
+            "ON_DEMAND",
+            id="final_counts_omit_earlier_traffic_type",
         ),
     ],
 )
 async def test_a_stream_whose_token_counts_arrived_is_a_normal_token_call(
-    monkeypatch: pytest.MonkeyPatch, mode: str, steps: list[_StreamStep]
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    steps: list[_StreamStep],
+    expected_traffic_type: str | None,
 ) -> None:
     # Test: A streamed call whose token counts arrived.
     # Situation: On the discovery path and on the synthesis path, a chunk
     #   reports token counts. The stream then ends, the caller is canceled
     #   while it waits for another chunk, or the stream fails. In the last
-    #   two cases a chunk whose usage object does not hold any of the four
-    #   counts comes before the chunk with the counts.
-    # Expectation: The call is listed once in `calls` with its role and its
-    #   counts, and it is not counted as an interrupted stream.
+    #   three cases an earlier chunk sets `traffic_type=ON_DEMAND` (with or
+    #   without counts) before the final chunk reports counts without a tier.
+    # Expectation: The call is listed once in `calls` with its role, latest
+    #   counts, and any earlier `traffic_type` preserved, and it is not
+    #   counted as an interrupted stream.
     usage = await _run_scripted_call(monkeypatch, mode, list(steps))
 
     assert usage.interrupted_stream_calls == 0
@@ -2158,28 +2206,40 @@ async def test_a_stream_whose_token_counts_arrived_is_a_normal_token_call(
             model=_MODEL,
             round_number=None,
             counts=_USAGE_COUNTS,
+            traffic_type=expected_traffic_type,
         )
     ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", _STREAMED_MODES)
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        types.GenerateContentResponseUsageMetadata(total_token_count=0),
+        types.GenerateContentResponseUsageMetadata(
+            cached_content_token_count=0
+        ),
+        types.GenerateContentResponseUsageMetadata(
+            tool_use_prompt_token_count=0
+        ),
+    ],
+)
 async def test_a_count_that_gemini_reports_as_zero_is_a_reported_count(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    metadata: types.GenerateContentResponseUsageMetadata,
 ) -> None:
     # Test: A streamed call whose only reported token count is `0`.
-    # Situation: On the discovery path and on the synthesis path, the first
-    #   chunk carries a usage object whose total is `0` and whose other
-    #   three counts are absent. The caller is canceled while it waits for
-    #   the second chunk.
-    # Expectation: The call is listed once in `calls` with four zero counts,
+    # Situation: On both streamed paths, the first chunk sets only one count
+    #   (`total_token_count`, `cached_content_token_count`, or
+    #   `tool_use_prompt_token_count`) to `0`, and the caller cancels while
+    #   waiting for the second chunk.
+    # Expectation: The call is listed once in `calls` with six zero counts,
     #   and it is not counted as an interrupted stream.
-    chunk = _make_chunk_without_counts()
-    chunk.usage_metadata = types.GenerateContentResponseUsageMetadata(
-        total_token_count=0
+    usage = await _run_scripted_call(
+        monkeypatch, mode, [_make_usage_chunk(metadata), "wait"]
     )
-
-    usage = await _run_scripted_call(monkeypatch, mode, [chunk, "wait"])
 
     assert usage.interrupted_stream_calls == 0
     assert usage.calls == [
@@ -2187,7 +2247,7 @@ async def test_a_count_that_gemini_reports_as_zero_is_a_reported_count(
             role=_STREAMED_ROLES[mode],
             model=_MODEL,
             round_number=None,
-            counts=TokenCounts(prompt=0, candidates=0, thoughts=0, total=0),
+            counts=TokenCounts(0, 0, 0, 0),
         )
     ]
 
@@ -2198,7 +2258,7 @@ async def test_a_response_whose_usage_object_holds_no_counts_is_not_listed(
 ) -> None:
     # Test: A call that is not streamed and does not report token counts.
     # Situation: A request with a role completes. The usage object of its
-    #   response holds the traffic type and does not hold any of the four
+    #   response holds the traffic type and does not hold any of the six
     #   counts.
     # Expectation: The call is not listed in `calls`, it does not add to the
     #   totals, and it is not counted as an interrupted stream.
@@ -2293,12 +2353,15 @@ async def test_closing_an_unstarted_stream_with_counts_records_the_call(
 ) -> None:
     # Test: Closing a synthesis stream before reading its first item when
     #   the first chunk already reported token counts.
-    # Situation: `async_gemini_stream` fetches a first chunk that reports
-    #   token counts, and the caller closes the stream without iterating it.
+    # Situation: `async_gemini_stream` fetches a first chunk carrying
+    #   `_RICH_USAGE`, and the caller closes the stream without iterating it.
     # Expectation: The client closes the SDK chunk iterator, lists the call
-    #   once in `calls` with its counts, and does not count it as an
-    #   interrupted stream.
-    chunks = _patch_sdk_stream(monkeypatch, [_make_chunk(has_usage=True)])
+    #   once in `calls` with `_RICH_COUNTS` and `"ON_DEMAND"`, and does not
+    #   count it as an interrupted stream.
+    first = _make_usage_chunk(
+        types.GenerateContentResponseUsageMetadata.model_validate(_RICH_USAGE)
+    )
+    chunks = _patch_sdk_stream(monkeypatch, [first])
     usage = TokenUsage()
     stream = await client.async_gemini_stream(
         messages=[],
@@ -2317,7 +2380,8 @@ async def test_closing_an_unstarted_stream_with_counts_records_the_call(
             role=GeminiRole.SYNTHESIS,
             model=_MODEL,
             round_number=None,
-            counts=_USAGE_COUNTS,
+            counts=_RICH_COUNTS,
+            traffic_type="ON_DEMAND",
         )
     ]
 
@@ -2549,3 +2613,176 @@ async def test_a_concurrent_aclose_raises_and_leaves_the_stream_usable(
     assert closed
     assert usage.interrupted_stream_calls == 0
     assert len(usage.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", _MODES)
+async def test_all_entry_points_extract_cached_tool_use_and_traffic_type(
+    gemini: _FakeGemini, mode: str
+) -> None:
+    # Test: Extraction of cached tokens, tool-use prompt tokens, and traffic
+    #   type across unary, streamed, and thought-streamed calls.
+    # Situation: Gemini returns `_RICH_USAGE` for each entry point.
+    # Expectation: All six counts accumulate into `TokenUsage` and
+    #   `traffic_type="ON_DEMAND"` is recorded on `TokenCallRecord`.
+    body = _response_json([{"text": "ok"}], _RICH_USAGE)
+    gemini.respond(
+        _answer(200, json=body)
+        if mode == "async_request"
+        else _answer(200, content=_sse(body))
+    )
+    usage = TokenUsage()
+
+    result = await _call(
+        mode, token_usage=usage, token_role=GeminiRole.DISCOVERY, token_round=1
+    )
+    if mode == "async_stream":
+        _ = [item async for item in result]
+
+    assert usage == TokenUsage(
+        prompt_token_count=120,
+        cached_content_token_count=80,
+        candidates_token_count=30,
+        thoughts_token_count=10,
+        tool_use_prompt_token_count=25,
+        total_token_count=185,
+        calls=[
+            TokenCallRecord(
+                role=GeminiRole.DISCOVERY,
+                model=_MODEL,
+                round_number=1,
+                counts=_RICH_COUNTS,
+                traffic_type="ON_DEMAND",
+            )
+        ],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", _MODES)
+async def test_blocked_responses_preserve_cached_tokens_and_traffic_type(
+    gemini: _FakeGemini, mode: str
+) -> None:
+    # Test: Usage extraction on blocked responses across all entry points.
+    # Situation: Gemini blocks the prompt with `SAFETY` while reporting
+    #   cached tokens, tool-use prompt tokens, and `PROVISIONED_THROUGHPUT`.
+    # Expectation: Every entry point raises `GeminiBlockedError` and records
+    #   the full counts and normalized `traffic_type`.
+    body: dict[str, Any] = {
+        "promptFeedback": {"blockReason": "SAFETY"},
+        "usageMetadata": {
+            **_RICH_USAGE,
+            "trafficType": "PROVISIONED_THROUGHPUT",
+        },
+    }
+    gemini.respond(
+        _answer(200, json=body)
+        if mode == "async_request"
+        else _answer(200, content=_sse(body))
+    )
+    usage = TokenUsage()
+
+    with pytest.raises(client.GeminiBlockedError):
+        await _call(mode, token_usage=usage, token_role=GeminiRole.SYNTHESIS)
+
+    assert usage.calls == [
+        TokenCallRecord(
+            role=GeminiRole.SYNTHESIS,
+            model=_MODEL,
+            round_number=None,
+            counts=_RICH_COUNTS,
+            traffic_type="PROVISIONED_THROUGHPUT",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw_traffic_type", "expected"),
+    [
+        (None, None),
+        (types.TrafficType.TRAFFIC_TYPE_UNSPECIFIED, None),
+        (types.TrafficType.ON_DEMAND, "ON_DEMAND"),
+        (types.TrafficType.PROVISIONED_THROUGHPUT, "PROVISIONED_THROUGHPUT"),
+        (" on_demand ", "ON_DEMAND"),
+        ("bad tier!", None),
+        (True, None),
+    ],
+)
+def test_extract_call_usage_normalizes_traffic_type(
+    raw_traffic_type: object, expected: str | None
+) -> None:
+    # Test: `_extract_call_usage` handling of SDK enum, string, and non-string
+    #   traffic types.
+    # Situation: Usage metadata reports counts alongside each parametrized
+    #   `traffic_type` value supplied via `model_construct`.
+    # Expectation: Valid tiers resolve to normalized uppercase strings, and
+    #   absent, unspecified, malformed, or non-string values resolve to `None`.
+    metadata = types.GenerateContentResponseUsageMetadata.model_construct(
+        prompt_token_count=10,
+        total_token_count=10,
+        traffic_type=raw_traffic_type,
+    )
+
+    extracted = client._extract_call_usage(metadata)
+
+    assert extracted is not None
+    assert extracted.traffic_type == expected
+
+
+def test_extract_call_usage_returns_none_for_traffic_type_only_chunk() -> None:
+    # Test: Vertex AI intermediate stream chunk carrying only `traffic_type`.
+    # Situation: Usage metadata sets `traffic_type=ON_DEMAND` with all six
+    #   numeric counts `None`.
+    # Expectation: `_extract_call_usage` returns `None`.
+    metadata = types.GenerateContentResponseUsageMetadata(
+        traffic_type=types.TrafficType.ON_DEMAND
+    )
+
+    assert client._extract_call_usage(metadata) is None
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_block_preserves_cached_tokens_and_earlier_tier(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Mid-stream safety block in `async_gemini_stream` with rich usage.
+    # Situation: Chunk 1 carries `trafficType="ON_DEMAND"` without numeric
+    #   counts, and chunk 2 carries a `SAFETY` block with counts and without
+    #   `trafficType`.
+    # Expectation: Iterating yields chunk 1, raises `GeminiBlockedError`, and
+    #   records chunk 2's counts with `"ON_DEMAND"` preserved from chunk 1.
+    first_chunk = _response_json(
+        [{"text": "Partial."}], {"trafficType": "ON_DEMAND"}
+    )
+    blocked_chunk: dict[str, Any] = {
+        "promptFeedback": {"blockReason": "SAFETY"},
+        "usageMetadata": {
+            k: v for k, v in _RICH_USAGE.items() if k != "trafficType"
+        },
+    }
+    gemini.respond(_answer(200, content=_sse(first_chunk, blocked_chunk)))
+    usage = TokenUsage()
+
+    stream = await client.async_gemini_stream(
+        _MESSAGES,
+        "",
+        _MODEL,
+        token_usage=usage,
+        token_role=GeminiRole.SYNTHESIS,
+    )
+    received: list[StreamChunk] = []
+    with pytest.raises(client.GeminiBlockedError):
+        async for item in stream:
+            received.append(item)
+
+    assert received == [StreamChunk("text", "Partial.")]
+    assert usage.interrupted_stream_calls == 0
+    assert usage.calls == [
+        TokenCallRecord(
+            role=GeminiRole.SYNTHESIS,
+            model=_MODEL,
+            round_number=None,
+            counts=_RICH_COUNTS,
+            traffic_type="ON_DEMAND",
+        )
+    ]

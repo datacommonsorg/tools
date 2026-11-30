@@ -63,6 +63,7 @@ from narratives_agent.telemetry import (
     ToolName,
     TurnPhase,
     TurnTelemetry,
+    normalize_traffic_type,
     serialize_record_json,
 )
 from narratives_agent.workflows.charts import (
@@ -244,9 +245,13 @@ class TokenTotals:
     """Holds the token counts of a turn, summed over its model calls.
 
     Attributes:
-        prompt_token_count: The number of input tokens.
+        prompt_token_count: The number of input tokens, including cached
+            tokens.
+        cached_content_token_count: The number of input prompt tokens served
+            from cache.
         candidates_token_count: The number of output tokens.
         thoughts_token_count: The number of reasoning tokens.
+        tool_use_prompt_token_count: The number of tool-use prompt tokens.
         total_token_count: The total that the model reported.
         call_count: The number of model calls that reported token counts.
         interrupted_stream_calls: The number of streamed model calls that
@@ -255,8 +260,10 @@ class TokenTotals:
     """
 
     prompt_token_count: int
+    cached_content_token_count: int
     candidates_token_count: int
     thoughts_token_count: int
+    tool_use_prompt_token_count: int
     total_token_count: int
     call_count: int
     interrupted_stream_calls: int
@@ -264,7 +271,7 @@ class TokenTotals:
 
 @dataclass(frozen=True, kw_only=True)
 class TokenCall:
-    """Holds the token counts of one model call.
+    """Holds the token counts and traffic tier of one model call.
 
     Attributes:
         role: The role that the call ran in, such as `discovery`. The
@@ -272,19 +279,28 @@ class TokenCall:
         model: The configured name of the model that answered the call.
         round_number: The 1-based discovery round of the call, or `None`
             for a call outside the discovery loop.
-        prompt_token_count: The number of input tokens.
+        prompt_token_count: The number of input tokens, including cached
+            tokens.
+        cached_content_token_count: The number of input prompt tokens served
+            from cache.
         candidates_token_count: The number of output tokens.
         thoughts_token_count: The number of reasoning tokens.
+        tool_use_prompt_token_count: The number of tool-use prompt tokens.
         total_token_count: The total that the model reported.
+        traffic_type: The normalized Vertex AI request traffic tier, or
+            `None` when unavailable, unspecified, or outside Vertex AI.
     """
 
     role: GeminiRole
     model: str
     round_number: int | None
     prompt_token_count: int
+    cached_content_token_count: int
     candidates_token_count: int
     thoughts_token_count: int
+    tool_use_prompt_token_count: int
     total_token_count: int
+    traffic_type: str | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -492,12 +508,13 @@ class UsageRecord(StructuredRecord):
 
     Every string in the record is a code that the server defines, an
     identifier that the server creates, a model name from the configuration,
-    the build SHA, the `s<n>` identifier of an analysis step, or a verified
-    Data Commons identifier, facet ID, place type, or observation date from
-    a fetched table that has rows. The record does not have a field for free
-    text. The server writes every field on every record, and a value that
-    does not apply is `None`. A caller cannot pass `severity` or `message`,
-    because the record derives both from `terminal_state`.
+    the build SHA, a validated Vertex AI traffic-tier code, the `s<n>`
+    identifier of an analysis step, or a verified Data Commons identifier,
+    facet ID, place type, or observation date from a fetched table that has
+    rows. The record does not have a field for free text. The server writes
+    every field on every record, and a value that does not apply is `None`. A
+    caller cannot pass `severity` or `message`, because the record derives
+    both from `terminal_state`.
 
     Attributes:
         build_sha: Up to `MAX_BUILD_SHA_CHARS` characters of the build or
@@ -534,7 +551,8 @@ class UsageRecord(StructuredRecord):
         phase_durations: The time in each phase that ran, in the order of
             `TURN_PHASES`.
         tokens: The token counts of the turn.
-        token_calls: The token counts of each model call, in call order.
+        token_calls: The token counts and traffic tier of each model call, in
+            call order.
         mcp_iterations: The number of discovery rounds.
         tool_call_count: The number of tool calls, by the model and by the
             server.
@@ -690,8 +708,10 @@ def _build_token_totals(tokens: TokenUsage) -> TokenTotals:
     """Returns the turn's token totals and its number of model calls."""
     return TokenTotals(
         prompt_token_count=tokens.prompt_token_count,
+        cached_content_token_count=tokens.cached_content_token_count,
         candidates_token_count=tokens.candidates_token_count,
         thoughts_token_count=tokens.thoughts_token_count,
+        tool_use_prompt_token_count=tokens.tool_use_prompt_token_count,
         total_token_count=tokens.total_token_count,
         call_count=len(tokens.calls),
         interrupted_stream_calls=tokens.interrupted_stream_calls,
@@ -699,16 +719,19 @@ def _build_token_totals(tokens: TokenUsage) -> TokenTotals:
 
 
 def _build_token_calls(tokens: TokenUsage) -> tuple[TokenCall, ...]:
-    """Returns the token counts of each model call, in call order."""
+    """Returns the token counts and traffic type of each model call."""
     return tuple(
         TokenCall(
             role=call.role,
             model=call.model,
             round_number=call.round_number,
             prompt_token_count=call.counts.prompt,
+            cached_content_token_count=call.counts.cached_content,
             candidates_token_count=call.counts.candidates,
             thoughts_token_count=call.counts.thoughts,
+            tool_use_prompt_token_count=call.counts.tool_use_prompt,
             total_token_count=call.counts.total,
+            traffic_type=normalize_traffic_type(call.traffic_type),
         )
         for call in tokens.calls
     )

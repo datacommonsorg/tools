@@ -58,6 +58,7 @@ from narratives_agent.telemetry import (
     ErrorType,
     TerminalState,
     TitleOutcome,
+    TokenCallRecord,
     TokenCounts,
     TurnPhase,
     TurnTelemetry,
@@ -193,9 +194,11 @@ def test_should_emit_debug_report(
 def test_build_debug_report_complete_turn_with_tokens_and_phases() -> None:
     # Test: Construction of DebugReport for a complete turn.
     # Situation: A turn completes successfully with discovery, processing,
-    #   and synthesis phases, along with token call records.
+    #   and synthesis phases, token call records (including cached tokens,
+    #   tool-use prompt tokens, and traffic type), and one interrupted stream.
     # Expectation: `pattern` is preserved, duration matches elapsed_ms(),
-    #   `nested_phases` maps processing to discovery, and tokens and to_dict()
+    #   `nested_phases` maps processing to discovery, and tokens (including
+    #   interrupted streams and per-call traffic types) and to_dict()
     #   serialize accurately. Each token call keeps the key `phase`, and its
     #   value is the plain string of the call's role.
     telemetry = _make_telemetry(
@@ -208,16 +211,25 @@ def test_build_debug_report_complete_turn_with_tokens_and_phases() -> None:
         },
     )
     telemetry.tokens.add(
-        TokenCounts(prompt=100, candidates=50, thoughts=20, total=170),
+        TokenCounts(
+            prompt=100,
+            candidates=50,
+            thoughts=20,
+            total=185,
+            cached_content=40,
+            tool_use_prompt=15,
+        ),
         role=GeminiRole.DISCOVERY,
         model="gemini-2.5-flash",
         round_number=1,
+        traffic_type="ON_DEMAND",
     )
     telemetry.tokens.add(
         TokenCounts(prompt=60, candidates=40, thoughts=0, total=100),
         role=GeminiRole.SYNTHESIS,
         model="gemini-2.5-flash",
     )
+    telemetry.tokens.record_interrupted_stream()
     telemetry.finish(TerminalState.COMPLETE)
 
     report = build_debug_report(_make_record(telemetry))
@@ -240,40 +252,58 @@ def test_build_debug_report_complete_turn_with_tokens_and_phases() -> None:
     assert report.charts_emitted == 2
     assert report.charts_rejected == 0
     assert report.tokens.prompt_token_count == 160
+    assert report.tokens.cached_content_token_count == 40
     assert report.tokens.candidates_token_count == 90
     assert report.tokens.thoughts_token_count == 20
-    assert report.tokens.total_token_count == 270
+    assert report.tokens.tool_use_prompt_token_count == 15
+    assert report.tokens.total_token_count == 285
+    assert report.tokens.interrupted_stream_calls == 1
     assert len(report.tokens.calls) == 2
     assert report.tokens.calls[0].phase == "discovery"
     assert report.tokens.calls[0].round_number == 1
+    assert report.tokens.calls[0].cached_content_token_count == 40
+    assert report.tokens.calls[0].tool_use_prompt_token_count == 15
+    assert report.tokens.calls[0].traffic_type == "ON_DEMAND"
     assert report.tokens.calls[1].phase == "synthesis"
     assert report.tokens.calls[1].round_number is None
+    assert report.tokens.calls[1].cached_content_token_count == 0
+    assert report.tokens.calls[1].tool_use_prompt_token_count == 0
+    assert report.tokens.calls[1].traffic_type is None
     assert [type(call.phase) for call in report.tokens.calls] == [str, str]
 
     payload = report.to_dict()
     assert payload["tokens"] == {
         "prompt_token_count": 160,
+        "cached_content_token_count": 40,
         "candidates_token_count": 90,
         "thoughts_token_count": 20,
-        "total_token_count": 270,
+        "tool_use_prompt_token_count": 15,
+        "total_token_count": 285,
+        "interrupted_stream_calls": 1,
         "calls": [
             {
                 "phase": "discovery",
                 "model": "gemini-2.5-flash",
                 "round": 1,
                 "prompt_token_count": 100,
+                "cached_content_token_count": 40,
                 "candidates_token_count": 50,
                 "thoughts_token_count": 20,
-                "total_token_count": 170,
+                "tool_use_prompt_token_count": 15,
+                "total_token_count": 185,
+                "traffic_type": "ON_DEMAND",
             },
             {
                 "phase": "synthesis",
                 "model": "gemini-2.5-flash",
                 "round": None,
                 "prompt_token_count": 60,
+                "cached_content_token_count": 0,
                 "candidates_token_count": 40,
                 "thoughts_token_count": 0,
+                "tool_use_prompt_token_count": 0,
                 "total_token_count": 100,
+                "traffic_type": None,
             },
         ],
     }
@@ -1146,3 +1176,44 @@ def test_build_debug_report_build_sha() -> None:
     report_sha = build_debug_report(_make_record(telemetry), build_sha=sha)
     assert report_sha.build_sha == sha
     assert report_sha.to_dict()["build_sha"] == sha
+
+
+def test_build_debug_report_normalizes_direct_token_call_traffic_type() -> None:
+    # Test: Defensive normalization of `traffic_type` in `build_debug_report`.
+    # Situation: `TokenCallRecord` entries are appended directly to
+    #   `telemetry.tokens.calls` with a valid lowercase tier, an unspecified
+    #   tier, and a malformed free-text string.
+    # Expectation: Valid tiers normalize to uppercase, and unspecified or
+    #   malformed values serialize as `None`.
+    telemetry = _make_telemetry()
+    counts = TokenCounts(prompt=10, candidates=5, thoughts=0, total=15)
+    raw_tiers = [
+        (GeminiRole.CLASSIFY, " provisioned_throughput "),
+        (GeminiRole.DISCOVERY, "TRAFFIC_TYPE_UNSPECIFIED"),
+        (GeminiRole.SYNTHESIS, "untrusted free text!"),
+    ]
+    telemetry.tokens.calls.extend(
+        TokenCallRecord(
+            role=role,
+            model="gemini-3.8-flash",
+            round_number=None,
+            counts=counts,
+            traffic_type=tier,
+        )
+        for role, tier in raw_tiers
+    )
+
+    report = build_debug_report(_make_record(telemetry))
+
+    assert [call.traffic_type for call in report.tokens.calls] == [
+        "PROVISIONED_THROUGHPUT",
+        None,
+        None,
+    ]
+    tokens_payload = report.to_dict()["tokens"]
+    assert isinstance(tokens_payload, dict)
+    calls_payload = tokens_payload["calls"]
+    assert isinstance(calls_payload, list)
+    assert [
+        call["traffic_type"] for call in calls_payload if isinstance(call, dict)
+    ] == ["PROVISIONED_THROUGHPUT", None, None]
