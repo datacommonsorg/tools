@@ -6539,8 +6539,10 @@ async def test_a_turn_canceled_in_synthesis_records_the_stream_as_interrupted(
     assert record["terminal_state"] == "canceled"
     assert _get_tokens(record) == {
         "prompt_token_count": 0,
+        "cached_content_token_count": 0,
         "candidates_token_count": 0,
         "thoughts_token_count": 0,
+        "tool_use_prompt_token_count": 0,
         "total_token_count": 0,
         "call_count": 0,
         "interrupted_stream_calls": 1,
@@ -6620,8 +6622,10 @@ async def test_a_synthesis_stream_that_ends_is_listed_and_not_interrupted(
     assert record["terminal_state"] == "complete"
     assert _get_tokens(record) == {
         "prompt_token_count": 11,
+        "cached_content_token_count": 0,
         "candidates_token_count": 7,
         "thoughts_token_count": 5,
+        "tool_use_prompt_token_count": 0,
         "total_token_count": 23,
         "call_count": 1,
         "interrupted_stream_calls": 0,

@@ -43,6 +43,7 @@ the first place.
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
@@ -125,6 +126,41 @@ type ToolActor = Literal["model", "server"]
 # cannot parse a split line as one JSON entry.
 MAX_RECORD_LINE_BYTES = 14 * 1024
 
+# Vertex AI traffic tier codes (such as `ON_DEMAND` or
+# `PROVISIONED_THROUGHPUT`) are uppercase ASCII enum tokens bounded in length
+# so untrusted upstream strings cannot enter structured logs.
+MAX_TRAFFIC_TYPE_CHARS = 64
+_TRAFFIC_TYPE_PATTERN = re.compile(
+    rf"^[A-Z][A-Z0-9_]{{0,{MAX_TRAFFIC_TYPE_CHARS - 1}}}$"
+)
+_UNSPECIFIED_TRAFFIC_TYPE = "TRAFFIC_TYPE_UNSPECIFIED"
+
+
+def normalize_traffic_type(value: str | None) -> str | None:
+    """Normalizes and validates a Vertex AI traffic tier string.
+
+    Args:
+        value: The raw traffic tier string, or `None`.
+
+    Returns:
+        The stripped uppercase ASCII enum token when valid and specified, or
+        `None` when `value` is `None`, contains non-ASCII characters, is empty,
+        equals `TRAFFIC_TYPE_UNSPECIFIED`, exceeds `MAX_TRAFFIC_TYPE_CHARS`, or
+        is not an uppercase ASCII identifier starting with a letter and
+        containing only letters, digits, and underscores.
+    """
+    if value is None or not value.isascii():
+        return None
+    normalized = value.strip().upper()
+    if (
+        normalized == _UNSPECIFIED_TRAFFIC_TYPE
+        or len(normalized) > MAX_TRAFFIC_TYPE_CHARS
+        or _TRAFFIC_TYPE_PATTERN.fullmatch(normalized) is None
+    ):
+        return None
+    return normalized
+
+
 type Severity = Literal["INFO", "WARNING", "ERROR"]
 
 
@@ -192,8 +228,10 @@ _ALLOWED_SPAN_ATTRIBUTES = frozenset(
         "gen_ai.response.finish_reasons",
         "gen_ai.response.model",
         "gen_ai.system",
+        "gen_ai.usage.cache_read.input_tokens",
         "gen_ai.usage.input_tokens",
         "gen_ai.usage.output_tokens",
+        "gen_ai.usage.reasoning.output_tokens",
         "http.method",
         "http.request.method",
         "http.response.status_code",
@@ -481,17 +519,25 @@ def instrument_app(
 class TokenCounts:
     """Holds the token counts of one Gemini call.
 
+    `prompt` already includes `cached_content`. `total` is forwarded verbatim
+    from Gemini rather than computed by the server, and as reported by Gemini
+    it equals `prompt + candidates + thoughts + tool_use_prompt`.
+
     Attributes:
-        prompt: The input prompt token count.
+        prompt: The input prompt token count, including cached tokens.
         candidates: The candidate output token count.
         thoughts: The reasoning thought token count.
         total: The total token count reported for the call.
+        cached_content: The portion of `prompt` served from cache.
+        tool_use_prompt: The token count for tool-use prompts.
     """
 
     prompt: int
     candidates: int
     thoughts: int
     total: int
+    cached_content: int = 0
+    tool_use_prompt: int = 0
 
 
 @dataclass(frozen=True)
@@ -501,15 +547,26 @@ class TokenCallRecord:
     Attributes:
         role: The role that the call ran in.
         model: The model name that answered the call.
-        round_number: 1-based discovery round number, or None for non-round
+        round_number: 1-based discovery round number, or `None` for non-round
             calls.
         counts: The token counts reported for the call.
+        traffic_type: The normalized Vertex AI request traffic tier (for
+            example, `"ON_DEMAND"`), or `None` when unavailable or
+            unspecified.
     """
 
     role: GeminiRole
     model: str
     round_number: int | None
     counts: TokenCounts
+    traffic_type: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalizes `traffic_type` on direct construction."""
+        # A frozen dataclass rejects a plain assignment.
+        object.__setattr__(
+            self, "traffic_type", normalize_traffic_type(self.traffic_type)
+        )
 
 
 @dataclass
@@ -517,9 +574,14 @@ class TokenUsage:
     """Accumulates Gemini token counts across all model calls in a turn.
 
     Attributes:
-        prompt_token_count: Total input prompt tokens across the turn.
+        prompt_token_count: Total input prompt tokens across the turn,
+            including cached tokens.
+        cached_content_token_count: Total prompt tokens served from cache
+            across the turn.
         candidates_token_count: Total candidate output tokens across the turn.
         thoughts_token_count: Total reasoning thought tokens across the turn.
+        tool_use_prompt_token_count: Total tool-use prompt tokens across the
+            turn.
         total_token_count: Total tokens reported across the turn.
         interrupted_stream_calls: The number of streamed calls that stopped
             before their end and before any token counts had arrived. Gemini
@@ -528,8 +590,10 @@ class TokenUsage:
     """
 
     prompt_token_count: int = 0
+    cached_content_token_count: int = 0
     candidates_token_count: int = 0
     thoughts_token_count: int = 0
+    tool_use_prompt_token_count: int = 0
     total_token_count: int = 0
     interrupted_stream_calls: int = 0
     calls: list[TokenCallRecord] = field(default_factory=list)
@@ -541,25 +605,30 @@ class TokenUsage:
         role: GeminiRole | None = None,
         model: str = "",
         round_number: int | None = None,
+        traffic_type: str | None = None,
     ) -> None:
-        """Adds one call's token counts to the totals; `None` adds nothing.
+        """Adds one call's token counts to the totals.
 
-        When the call has a role and a model name, a `TokenCallRecord` is
-        appended to `calls`.
+        Does nothing when `counts` is `None`. When the call has a role and a
+        model name, a `TokenCallRecord` is appended to `calls`.
 
         Args:
             counts: The token counts from one Gemini call, or `None` when the
-                call reported no usage metadata.
+                call did not report usage metadata.
             role: The role that the call ran in, or `None` for a call that
                 only adds to the totals.
             model: Optional model name answering the call.
             round_number: Optional 1-based discovery round number.
+            traffic_type: Optional Vertex AI request traffic tier, normalized
+                before storage.
         """
         if counts is None:
             return
         self.prompt_token_count += counts.prompt
+        self.cached_content_token_count += counts.cached_content
         self.candidates_token_count += counts.candidates
         self.thoughts_token_count += counts.thoughts
+        self.tool_use_prompt_token_count += counts.tool_use_prompt
         self.total_token_count += counts.total
         if role is not None and model:
             self.calls.append(
@@ -568,6 +637,7 @@ class TokenUsage:
                     model=model,
                     round_number=round_number,
                     counts=counts,
+                    traffic_type=traffic_type,
                 )
             )
 
@@ -721,9 +791,16 @@ class TurnTelemetry:
         self._duration_ms = compute_elapsed_ms(self._start)
         tokens: dict[str, int] = {
             "prompt_token_count": self.tokens.prompt_token_count,
+            "cached_content_token_count": (
+                self.tokens.cached_content_token_count
+            ),
             "candidates_token_count": self.tokens.candidates_token_count,
             "thoughts_token_count": self.tokens.thoughts_token_count,
+            "tool_use_prompt_token_count": (
+                self.tokens.tool_use_prompt_token_count
+            ),
             "total_token_count": self.tokens.total_token_count,
+            "interrupted_stream_calls": self.tokens.interrupted_stream_calls,
         }
         # The span does not have the turn ID. The span shares a trace ID with
         # the HTTP request span, and a load balancer log can hold that trace
@@ -792,6 +869,7 @@ def record_budget_event(
 
 __all__ = [
     "MAX_RECORD_LINE_BYTES",
+    "MAX_TRAFFIC_TYPE_CHARS",
     "NESTED_PHASES",
     "SERVICE_NAME",
     "TOOL_NAMES",
@@ -814,6 +892,7 @@ __all__ = [
     "flush_telemetry",
     "format_span",
     "instrument_app",
+    "normalize_traffic_type",
     "record_budget_event",
     "serialize_record_json",
     "write_structured_record",

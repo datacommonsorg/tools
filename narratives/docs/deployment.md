@@ -880,10 +880,10 @@ The entries do not contain text from the conversation. The server never logs
 the user's query, the answer, the model's thoughts, tool arguments, tool
 results, chart titles, or the display names of variables, places, or sources.
 Every string in an entry is a code that the server defines, an identifier that
-the server creates, a configured model name, the build SHA, the ID of an
-analysis step (`s1`, `s2`, and so on), or a verified Data Commons identifier
-(DCID), facet ID, place type, or observation date from a fetched table that
-returned rows.
+the server creates, a configured model name, the build SHA, a validated Vertex
+AI traffic-tier code, the ID of an analysis step (`s1`, `s2`, and so on), or a
+verified Data Commons identifier (DCID), facet ID, place type, or observation
+date from a fetched table that returned rows.
 
 A container runtime splits a line that is longer than 16 KiB across multiple
 log entries, and Cloud Logging cannot parse a split line as one JSON entry.
@@ -1006,29 +1006,36 @@ More detail on some keys:
   `is_nested` is `true` for `processing`, because its time is also counted
   in `discovery`. Leave the nested items out of a sum of the durations.
 - **`tokens` and `token_calls`:** `tokens` holds `prompt_token_count`,
-  `candidates_token_count`, `thoughts_token_count`, `total_token_count`,
-  `call_count`, and `interrupted_stream_calls`. `call_count` is the number
-  of model calls that reported token counts. A call reported token counts
-  when its response held at least one of the four counts, including a count
-  of `0`. `token_calls` has one item for each of those calls, unless the
-  server shortened the list (see `truncated_lists`). Each item of
-  `token_calls` has `role` (`classify`, `discovery`, `synthesis`,
-  `follow_up`, or `compaction`), `model`, `round_number` (the discovery
-  round, or `null` outside discovery), and the same four token counts.
-  `interrupted_stream_calls` is the number of discovery and synthesis calls
-  that stopped before their end and before any token counts had arrived.
-  Gemini reports the token counts of such a streamed call on the last chunk
-  of the stream, so a call that is cut off does not have counts, and Gemini
-  may still bill it. On Vertex AI, each earlier chunk carries usage
-  metadata without any of the four counts, and the server does not read
-  that as reported counts. A call counts when its stream fails after the
-  first chunk, and when the server stops reading it: a chunk does not
-  arrive within the synthesis timeout, the search for data reaches its time
-  limit, or the client disconnects. A request that fails before its first
-  chunk does not count. A call is counted either in `token_calls` or in
-  `interrupted_stream_calls`, and the token totals do not include the calls
-  that were cut off. The `classify`, `follow_up`, and `compaction` calls are
-  not streamed, so the server does not count them here when they time out.
+  `cached_content_token_count`, `candidates_token_count`,
+  `thoughts_token_count`, `tool_use_prompt_token_count`, `total_token_count`,
+  `call_count`, and `interrupted_stream_calls`. `prompt_token_count` already
+  includes `cached_content_token_count`. `total_token_count` is forwarded
+  verbatim from Gemini rather than computed by the server, and as reported by
+  Gemini it equals the sum of `prompt_token_count`, `candidates_token_count`,
+  `thoughts_token_count`, and `tool_use_prompt_token_count`. `call_count` is
+  the number of model calls that reported token counts. A call reported token
+  held at least one of the six counts, including a count of `0`. `token_calls`
+  has one item for each of those calls, unless the server shortened the list
+  (see `truncated_lists`). Each item of `token_calls` has `role` (`classify`,
+  `discovery`, `synthesis`, `follow_up`, or `compaction`), `model`,
+  `round_number` (the discovery round, or `null` outside discovery), the same
+  six token counts, and `traffic_type` (the Vertex AI request traffic tier such
+  as `ON_DEMAND` or `PROVISIONED_THROUGHPUT`, or `null` when unavailable,
+  unspecified, or outside Vertex AI). `interrupted_stream_calls` is the number
+  of discovery and synthesis calls that stopped before their end and before any
+  token counts had arrived. Gemini reports the token counts of such a streamed
+  call on the last chunk of the stream, so a call that is cut off does not have
+  counts, and Gemini may still bill it. On Vertex AI, each earlier chunk can
+  carry usage metadata with `traffic_type` and without any of the six counts,
+  and the server does not treat `traffic_type` alone as reported token counts.
+  A call counts when its stream fails after the first chunk, and when the
+  server stops reading it: a chunk does not arrive within the synthesis
+  timeout, the search for data reaches its time limit, or the client
+  disconnects. A request that fails before its first chunk does not count. A
+  call is counted either in `token_calls` or in `interrupted_stream_calls`, and
+  the token totals do not include the calls that were cut off. The `classify`,
+  `follow_up`, and `compaction` calls are not streamed, so the server does not
+  count them here when they time out.
 - **`tool_call_count` and `tool_call_counts`:** `tool_call_counts` has one
   item for each pair of a tool and an actor that occurred, with `tool`,
   `actor`, and `count`, sorted by tool name and then by actor. `actor` is
@@ -1196,11 +1203,17 @@ attributes: `narratives.terminal_state`, `narratives.pattern`,
 `narratives.scripts`, `narratives.tables_fetched`,
 `narratives.total_rows_fetched`, `narratives.processing_retries`,
 `narratives.charts_emitted`, `narratives.charts_rejected`,
-`narratives.title_outcome`, `narratives.tool_call_count`, and
-`narratives.tool_names`. `narratives.tool_call_count` is the number of tool
-calls by the model and by the server, as `tool_call_count` in the record,
-and `narratives.tool_names` lists each tool name once, sorted. The span does
-not say which actor made a call. The span does not carry the turn ID. It
-shares a trace ID with the HTTP request span, and a load balancer log can
-hold that trace ID next to the client's address. With the turn ID on the
-span, someone could join a `chat_turn` record to a client address.
+`narratives.title_outcome`, `narratives.tool_call_count`,
+`narratives.tool_names`, and seven `narratives.tokens.*` attributes
+(`prompt_token_count`, `cached_content_token_count`, `candidates_token_count`,
+`thoughts_token_count`, `tool_use_prompt_token_count`, `total_token_count`, and
+`interrupted_stream_calls`). `narratives.tool_call_count` is the number of tool
+calls by the model and by the server, as `tool_call_count` in the record, and
+`narratives.tool_names` lists each tool name once, sorted. The span does not
+say which actor made a call. Gemini call spans exported by the `google-genai`
+instrumentation also pass through `gen_ai.usage.cache_read.input_tokens` and
+`gen_ai.usage.reasoning.output_tokens` alongside the other allowlisted `gen_ai`
+usage attributes. The span does not carry the turn ID. It shares a trace ID
+with the HTTP request span, and a load balancer log can hold that trace ID next
+to the client's address. With the turn ID on the span, someone could join a
+`chat_turn` record to a client address.

@@ -210,9 +210,10 @@ async def test_an_instrumented_gemini_call_records_no_content(
 def test_format_span_keeps_only_allowlisted_attributes() -> None:
     # Test: `format_span` drops attributes outside its allowlist.
     # Situation: A span carries a URL with a query string, a client address,
-    #   a user agent, an allowlisted route, and a `narratives.` attribute.
-    # Expectation: The serialized span keeps only the route and the
-    #   `narratives.` attribute.
+    #   a user agent, an allowlisted route, allowlisted GenAI cache and
+    #   reasoning token counts, and a `narratives.` attribute.
+    # Expectation: The serialized span keeps only the route, the allowlisted
+    #   GenAI usage attributes, and the `narratives.` attribute.
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -223,6 +224,8 @@ def test_format_span_keeps_only_allowlisted_attributes() -> None:
                 "client.address": "203.0.113.7",
                 "user_agent.original": "Mozilla/5.0",
                 "http.route": "/agent/chat/stream",
+                "gen_ai.usage.cache_read.input_tokens": 120,
+                "gen_ai.usage.reasoning.output_tokens": 45,
                 "narratives.terminal_state": "complete",
             }
         )
@@ -232,6 +235,8 @@ def test_format_span_keeps_only_allowlisted_attributes() -> None:
 
     assert record["attributes"] == {
         "http.route": "/agent/chat/stream",
+        "gen_ai.usage.cache_read.input_tokens": 120,
+        "gen_ai.usage.reasoning.output_tokens": 45,
         "narratives.terminal_state": "complete",
     }
 
@@ -278,12 +283,13 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
     # Test: What `TurnTelemetry.finish` does when a turn ends.
     # Situation: The module tracer records spans in memory. A turn runs a
     #   discovery phase with two tool calls over three iterations, adds
-    #   token usage from two Gemini calls, and finishes `complete`. `finish`
-    #   is then called again with `error`.
+    #   token usage from two Gemini calls (including cached content and
+    #   tool-use prompt counts), records one interrupted stream, and finishes
+    #   `complete`. `finish` is then called again with `error`.
     # Expectation: The tracer exports one turn span. It has the first
     #   terminal state, the iteration count, the tool call count, the tool
-    #   names, and the summed tokens, and its status is not an error.
-    #   `finish` does not write a structured line.
+    #   names, and all seven `narratives.tokens.*` attributes, and its status
+    #   is not an error. `finish` does not write a structured line.
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -294,11 +300,26 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
         turn.record_tool_call("search_indicators", "model")
         turn.record_tool_call("fetch_observations", "model")
     turn.tokens.add(
-        telemetry.TokenCounts(prompt=10, candidates=0, thoughts=0, total=15)
+        telemetry.TokenCounts(
+            prompt=10,
+            candidates=0,
+            thoughts=0,
+            total=15,
+            cached_content=6,
+            tool_use_prompt=5,
+        )
     )
     turn.tokens.add(
-        telemetry.TokenCounts(prompt=0, candidates=4, thoughts=2, total=0)
+        telemetry.TokenCounts(
+            prompt=0,
+            candidates=4,
+            thoughts=2,
+            total=0,
+            cached_content=1,
+            tool_use_prompt=3,
+        )
     )
+    turn.tokens.record_interrupted_stream()
 
     turn.finish(telemetry.TerminalState.COMPLETE)
     turn.finish(telemetry.TerminalState.ERROR, "late_error")
@@ -317,9 +338,12 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
         "search_indicators",
     )
     assert attributes["narratives.tokens.prompt_token_count"] == 10
+    assert attributes["narratives.tokens.cached_content_token_count"] == 7
     assert attributes["narratives.tokens.candidates_token_count"] == 4
     assert attributes["narratives.tokens.thoughts_token_count"] == 2
+    assert attributes["narratives.tokens.tool_use_prompt_token_count"] == 8
     assert attributes["narratives.tokens.total_token_count"] == 15
+    assert attributes["narratives.tokens.interrupted_stream_calls"] == 1
     assert "error.type" not in attributes
     assert span.status.status_code is not StatusCode.ERROR
     assert structured_lines == []
@@ -701,18 +725,32 @@ def test_configure_telemetry_installs_once(
 
 def test_token_usage_add_records_call_records_and_accumulates_totals() -> None:
     # Test: Token usage accumulation and per-call attribution.
-    # Situation: Multiple Gemini calls report usage metadata: some with role,
-    #   model, and round, one without a role or a model, and one with None
-    #   counts.
-    # Expectation: Totals accumulate all non-None counts, only calls with a
-    #   role and a model append TokenCallRecord instances to calls, and None
-    #   counts are ignored without appending to calls. The usage object does
-    #   not count any of the calls as an interrupted stream.
+    # Situation: Multiple Gemini calls report usage metadata with cached
+    #   content tokens, tool-use prompt tokens, and traffic types: some with
+    #   role, model, and round, one without a role or a model, and one with
+    #   None counts.
+    # Expectation: Totals accumulate all six non-None counts, only calls with
+    #   a role and a model append TokenCallRecord instances (with normalized
+    #   traffic_type) to calls, and None counts are ignored without appending
+    #   to calls. The usage object does not count any of the calls as an
+    #   interrupted stream.
     usage = telemetry.TokenUsage()
     counts1 = telemetry.TokenCounts(
-        prompt=10, candidates=5, thoughts=2, total=17
+        prompt=10,
+        candidates=5,
+        thoughts=2,
+        total=20,
+        cached_content=6,
+        tool_use_prompt=3,
     )
-    counts2 = telemetry.TokenCounts(prompt=3, candidates=4, thoughts=0, total=7)
+    counts2 = telemetry.TokenCounts(
+        prompt=3,
+        candidates=4,
+        thoughts=0,
+        total=8,
+        cached_content=2,
+        tool_use_prompt=1,
+    )
     counts3 = telemetry.TokenCounts(prompt=2, candidates=1, thoughts=1, total=4)
 
     usage.add(
@@ -720,39 +758,121 @@ def test_token_usage_add_records_call_records_and_accumulates_totals() -> None:
         role=GeminiRole.DISCOVERY,
         model="gemini-3.8-flash",
         round_number=1,
+        traffic_type=" on_demand ",
     )
-    usage.add(counts2)
+    usage.add(counts2, traffic_type="ON_DEMAND")
     usage.add(
         None,
         role=GeminiRole.DISCOVERY,
         model="gemini-3.8-flash",
         round_number=2,
+        traffic_type="ON_DEMAND",
     )
     usage.add(
         counts3,
         role=GeminiRole.SYNTHESIS,
         model="gemini-3.8-flash",
+        traffic_type="TRAFFIC_TYPE_UNSPECIFIED",
     )
 
     assert usage.prompt_token_count == 15
+    assert usage.cached_content_token_count == 8
     assert usage.candidates_token_count == 10
     assert usage.thoughts_token_count == 3
-    assert usage.total_token_count == 28
+    assert usage.tool_use_prompt_token_count == 4
+    assert usage.total_token_count == 32
     assert usage.calls == [
         telemetry.TokenCallRecord(
             role=GeminiRole.DISCOVERY,
             model="gemini-3.8-flash",
             round_number=1,
             counts=counts1,
+            traffic_type="ON_DEMAND",
         ),
         telemetry.TokenCallRecord(
             role=GeminiRole.SYNTHESIS,
             model="gemini-3.8-flash",
             round_number=None,
             counts=counts3,
+            traffic_type=None,
         ),
     ]
     assert usage.interrupted_stream_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ON_DEMAND", "ON_DEMAND"),
+        ("PROVISIONED_THROUGHPUT", "PROVISIONED_THROUGHPUT"),
+        ("  on_demand\t", "ON_DEMAND"),
+        ("tier_2_priority", "TIER_2_PRIORITY"),
+        ("A", "A"),
+        (
+            "A" * telemetry.MAX_TRAFFIC_TYPE_CHARS,
+            "A" * telemetry.MAX_TRAFFIC_TYPE_CHARS,
+        ),
+        (None, None),
+        ("", None),
+        ("   \n\t ", None),
+        ("TRAFFIC_TYPE_UNSPECIFIED", None),
+        (" traffic_type_unspecified ", None),
+        ("1_TIER", None),
+        ("_ON_DEMAND", None),
+        ("ON-DEMAND", None),
+        ("ON DEMAND", None),
+        ("user prompt text!", None),
+        ("\u00df", None),
+        ("\ufb01", None),
+        ("\u0131", None),
+        ("\u017f", None),
+        ("ON_DEMAND\u00a0", None),
+        ("A" * (telemetry.MAX_TRAFFIC_TYPE_CHARS + 1), None),
+    ],
+)
+def test_normalize_traffic_type_validates_and_normalizes_values(
+    raw: str | None, expected: str | None
+) -> None:
+    # Test: Validation and normalization rules of `normalize_traffic_type`.
+    # Situation: Valid tier strings, lowercase or padded strings, `None`,
+    #   blank strings, `TRAFFIC_TYPE_UNSPECIFIED`, strings with invalid or
+    #   non-ASCII characters, and strings exceeding `MAX_TRAFFIC_TYPE_CHARS`
+    #   are passed.
+    # Expectation: Valid specified ASCII tiers return stripped uppercase
+    #   tokens, and all unspecified, blank, non-ASCII, oversized, or malformed
+    #   values return `None`.
+    assert telemetry.normalize_traffic_type(raw) == expected
+
+
+def test_token_call_record_normalizes_traffic_type_on_construction() -> None:
+    # Test: `TokenCallRecord` enforces `traffic_type` normalization itself.
+    # Situation: `TokenCallRecord` instances are constructed directly with a
+    #   padded lowercase tier, `TRAFFIC_TYPE_UNSPECIFIED`, and invalid text.
+    # Expectation: Valid tiers normalize to uppercase, and unspecified or
+    #   malformed values become `None`.
+    counts = telemetry.TokenCounts(
+        prompt=10, candidates=5, thoughts=0, total=15
+    )
+    records = [
+        telemetry.TokenCallRecord(
+            role=GeminiRole.CLASSIFY,
+            model="gemini-3.8-flash",
+            round_number=None,
+            counts=counts,
+            traffic_type=raw,
+        )
+        for raw in (
+            " provisioned_throughput ",
+            "TRAFFIC_TYPE_UNSPECIFIED",
+            "bad tier!",
+        )
+    ]
+
+    assert [record.traffic_type for record in records] == [
+        "PROVISIONED_THROUGHPUT",
+        None,
+        None,
+    ]
 
 
 def test_token_usage_does_not_list_a_call_that_has_a_role_without_a_model() -> (
