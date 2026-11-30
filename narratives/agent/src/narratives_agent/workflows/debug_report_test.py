@@ -1178,13 +1178,15 @@ def test_build_debug_report_build_sha() -> None:
     assert report_sha.to_dict()["build_sha"] == sha
 
 
-def test_build_debug_report_normalizes_direct_token_call_traffic_type() -> None:
-    # Test: Defensive normalization of `traffic_type` in `build_debug_report`.
-    # Situation: `TokenCallRecord` entries are appended directly to
-    #   `telemetry.tokens.calls` with a valid lowercase tier, an unspecified
-    #   tier, and a malformed free-text string.
-    # Expectation: Valid tiers normalize to uppercase, and unspecified or
-    #   malformed values serialize as `None`.
+def test_build_debug_report_serializes_direct_token_call_traffic_type() -> None:
+    # Test: `build_debug_report` serialization of directly built
+    #   `TokenCallRecord` entries.
+    # Situation: `TokenCallRecord` entries are constructed directly with a
+    #   valid lowercase tier, an unspecified tier, and a malformed string and
+    #   appended to `telemetry.tokens.calls`.
+    # Expectation: `TokenCallRecord` normalizes valid tiers to uppercase and
+    #   unspecified or malformed values to `None`, and `build_debug_report`
+    #   serializes those normalized values.
     telemetry = _make_telemetry()
     counts = TokenCounts(prompt=10, candidates=5, thoughts=0, total=15)
     raw_tiers = [

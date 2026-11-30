@@ -1338,11 +1338,11 @@ def test_the_token_calls_list_each_model_call_that_was_attributed() -> None:
 
 def test_build_usage_record_defensively_normalizes_traffic_type() -> None:
     # Test: Defensive normalization of `traffic_type` in `build_usage_record`.
-    # Situation: `TokenCallRecord` instances are placed directly on
-    #   `telemetry.tokens.calls` with a valid lowercase tier, an unspecified
-    #   tier, and untrusted free text.
-    # Expectation: Valid tiers normalize to uppercase, and unspecified or
-    #   invalid strings become `None`.
+    # Situation: `TokenCallRecord` instances whose `traffic_type` bypassed
+    #   `__post_init__` hold a valid lowercase tier, an unspecified tier, and
+    #   untrusted free text.
+    # Expectation: `build_usage_record` normalizes valid tiers to uppercase,
+    #   and unspecified or invalid strings become `None`.
     record = _make_record()
     counts = TokenCounts(prompt=10, candidates=5, thoughts=0, total=15)
     raw_tiers = [
@@ -1350,16 +1350,15 @@ def test_build_usage_record_defensively_normalizes_traffic_type() -> None:
         (GeminiRole.DISCOVERY, "TRAFFIC_TYPE_UNSPECIFIED"),
         (GeminiRole.SYNTHESIS, "secret user prompt"),
     ]
-    record.telemetry.tokens.calls.extend(
-        TokenCallRecord(
+    for role, tier in raw_tiers:
+        call = TokenCallRecord(
             role=role,
             model="model-flash",
             round_number=None,
             counts=counts,
-            traffic_type=tier,
         )
-        for role, tier in raw_tiers
-    )
+        object.__setattr__(call, "traffic_type", tier)
+        record.telemetry.tokens.calls.append(call)
 
     usage = _build_record(record)
 

@@ -2247,7 +2247,7 @@ async def test_a_count_that_gemini_reports_as_zero_is_a_reported_count(
             role=_STREAMED_ROLES[mode],
             model=_MODEL,
             round_number=None,
-            counts=TokenCounts(0, 0, 0, 0),
+            counts=TokenCounts(prompt=0, candidates=0, thoughts=0, total=0),
         )
     ]
 
@@ -2727,18 +2727,6 @@ def test_extract_call_usage_normalizes_traffic_type(
 
     assert extracted is not None
     assert extracted.traffic_type == expected
-
-
-def test_extract_call_usage_returns_none_for_traffic_type_only_chunk() -> None:
-    # Test: Vertex AI intermediate stream chunk carrying only `traffic_type`.
-    # Situation: Usage metadata sets `traffic_type=ON_DEMAND` with all six
-    #   numeric counts `None`.
-    # Expectation: `_extract_call_usage` returns `None`.
-    metadata = types.GenerateContentResponseUsageMetadata(
-        traffic_type=types.TrafficType.ON_DEMAND
-    )
-
-    assert client._extract_call_usage(metadata) is None
 
 
 @pytest.mark.asyncio

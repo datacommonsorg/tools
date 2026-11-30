@@ -1009,10 +1009,11 @@ More detail on some keys:
   `cached_content_token_count`, `candidates_token_count`,
   `thoughts_token_count`, `tool_use_prompt_token_count`, `total_token_count`,
   `call_count`, and `interrupted_stream_calls`. `prompt_token_count` already
-  includes `cached_content_token_count`, and `total_token_count` equals the sum
-  of `prompt_token_count`, `candidates_token_count`, `thoughts_token_count`,
-  and `tool_use_prompt_token_count`. `call_count` is the number of model calls
-  that reported token counts. A call reported token counts when its response
+  includes `cached_content_token_count`. `total_token_count` is forwarded
+  verbatim from Gemini rather than computed by the server, and as reported by
+  Gemini it equals the sum of `prompt_token_count`, `candidates_token_count`,
+  `thoughts_token_count`, and `tool_use_prompt_token_count`. `call_count` is
+  the number of model calls that reported token counts. A call reported token
   held at least one of the six counts, including a count of `0`. `token_calls`
   has one item for each of those calls, unless the server shortened the list
   (see `truncated_lists`). Each item of `token_calls` has `role` (`classify`,

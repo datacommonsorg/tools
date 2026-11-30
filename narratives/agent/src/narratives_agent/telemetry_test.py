@@ -844,6 +844,37 @@ def test_normalize_traffic_type_validates_and_normalizes_values(
     assert telemetry.normalize_traffic_type(raw) == expected
 
 
+def test_token_call_record_normalizes_traffic_type_on_construction() -> None:
+    # Test: `TokenCallRecord` enforces `traffic_type` normalization itself.
+    # Situation: `TokenCallRecord` instances are constructed directly with a
+    #   padded lowercase tier, `TRAFFIC_TYPE_UNSPECIFIED`, and invalid text.
+    # Expectation: Valid tiers normalize to uppercase, and unspecified or
+    #   malformed values become `None`.
+    counts = telemetry.TokenCounts(
+        prompt=10, candidates=5, thoughts=0, total=15
+    )
+    records = [
+        telemetry.TokenCallRecord(
+            role=GeminiRole.CLASSIFY,
+            model="gemini-3.8-flash",
+            round_number=None,
+            counts=counts,
+            traffic_type=raw,
+        )
+        for raw in (
+            " provisioned_throughput ",
+            "TRAFFIC_TYPE_UNSPECIFIED",
+            "bad tier!",
+        )
+    ]
+
+    assert [record.traffic_type for record in records] == [
+        "PROVISIONED_THROUGHPUT",
+        None,
+        None,
+    ]
+
+
 def test_token_usage_does_not_list_a_call_that_has_a_role_without_a_model() -> (
     None
 ):

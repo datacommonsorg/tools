@@ -153,8 +153,7 @@ def normalize_traffic_type(value: str | None) -> str | None:
         return None
     normalized = value.strip().upper()
     if (
-        not normalized
-        or normalized == _UNSPECIFIED_TRAFFIC_TYPE
+        normalized == _UNSPECIFIED_TRAFFIC_TYPE
         or len(normalized) > MAX_TRAFFIC_TYPE_CHARS
         or _TRAFFIC_TYPE_PATTERN.fullmatch(normalized) is None
     ):
@@ -520,8 +519,9 @@ def instrument_app(
 class TokenCounts:
     """Holds the token counts of one Gemini call.
 
-    `prompt` already includes `cached_content`, and `total` equals
-    `prompt + candidates + thoughts + tool_use_prompt`.
+    `prompt` already includes `cached_content`. `total` is forwarded verbatim
+    from Gemini rather than computed by the server, and as reported by Gemini
+    it equals `prompt + candidates + thoughts + tool_use_prompt`.
 
     Attributes:
         prompt: The input prompt token count, including cached tokens.
@@ -560,6 +560,13 @@ class TokenCallRecord:
     round_number: int | None
     counts: TokenCounts
     traffic_type: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalizes `traffic_type` on direct construction."""
+        # A frozen dataclass rejects a plain assignment.
+        object.__setattr__(
+            self, "traffic_type", normalize_traffic_type(self.traffic_type)
+        )
 
 
 @dataclass
@@ -630,7 +637,7 @@ class TokenUsage:
                     model=model,
                     round_number=round_number,
                     counts=counts,
-                    traffic_type=normalize_traffic_type(traffic_type),
+                    traffic_type=traffic_type,
                 )
             )
 

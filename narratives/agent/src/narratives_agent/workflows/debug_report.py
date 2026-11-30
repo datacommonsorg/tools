@@ -39,7 +39,6 @@ from narratives_agent.telemetry import (
     NESTED_PHASES,
     TerminalState,
     TitleOutcome,
-    normalize_traffic_type,
 )
 from narratives_agent.workflows.mcp_loop import RejectionReason
 from narratives_agent.workflows.processing import (
@@ -772,7 +771,7 @@ def build_debug_report(
                 thoughts_token_count=call.counts.thoughts,
                 tool_use_prompt_token_count=call.counts.tool_use_prompt,
                 total_token_count=call.counts.total,
-                traffic_type=normalize_traffic_type(call.traffic_type),
+                traffic_type=call.traffic_type,
             )
             for call in telemetry.tokens.calls
         ),
