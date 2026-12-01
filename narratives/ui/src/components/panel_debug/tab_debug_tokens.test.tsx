@@ -24,7 +24,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEBUG_EMPTY_STATE_MESSAGES,
   DEBUG_SECTION_HEADINGS,
-  DEBUG_TOKEN_LABELS,
+  DEBUG_TOKEN_CALL_LABELS,
+  DEBUG_TOKEN_TOTAL_LABELS,
 } from '@/src/components/panel_debug/copy_debug';
 import { TokensTab } from '@/src/components/panel_debug/tab_debug_tokens';
 import type {
@@ -115,9 +116,17 @@ const getTotalsList = (): Element | null =>
     .closest('section')
     ?.querySelector('dl') ?? null;
 
+/** Returns the value shown for label in a definition list. */
+const readFieldValue = (
+  list: Element | null,
+  label: string,
+): string | undefined =>
+  readFieldPairs(list).find(([fieldLabel]) => fieldLabel === label)?.[1];
+
 /** Returns the element that shows the interrupted streams count. */
 const getInterruptedStreamsValue = (): Element | null =>
-  screen.getByText(DEBUG_TOKEN_LABELS.interruptedStreams).nextElementSibling;
+  screen.getByText(DEBUG_TOKEN_TOTAL_LABELS.interruptedStreams)
+    .nextElementSibling;
 
 afterEach(() => {
   cleanup();
@@ -144,6 +153,7 @@ describe('TokensTab', () => {
         promptTokenCount: 1500,
         candidatesTokenCount: 350,
         thoughtsTokenCount: 100,
+        toolUsePromptTokenCount: 0,
         totalTokenCount: 1950,
         calls: [],
       }),
@@ -200,7 +210,8 @@ describe('TokensTab', () => {
     // Test: Interrupted streams highlight.
     // Situation: serverReport counts 1 interrupted stream, the smallest
     //   non-zero count.
-    // Expectation: The count is shown as text and carries the text-error class.
+    // Expectation: The count is shown as text and carries the
+    //   text-error-strong class.
     const report = makeServerReport({
       tokens: makeTokenUsage({ interruptedStreamCalls: 1 }),
     });
@@ -209,13 +220,14 @@ describe('TokensTab', () => {
 
     const value = getInterruptedStreamsValue();
     expect(value?.textContent).toBe('1');
-    expect(value?.classList.contains('text-error')).toBe(true);
+    expect(value?.classList.contains('text-error-strong')).toBe(true);
   });
 
   it('does not mark a zero interrupted streams count with the error color', () => {
     // Test: Interrupted streams without a highlight.
     // Situation: serverReport counts 0 interrupted streams.
-    // Expectation: The count is shown as text without the text-error class.
+    // Expectation: The count is shown as text without the text-error-strong
+    //   class.
     const report = makeServerReport({
       tokens: makeTokenUsage({ interruptedStreamCalls: 0 }),
     });
@@ -224,7 +236,7 @@ describe('TokensTab', () => {
 
     const value = getInterruptedStreamsValue();
     expect(value?.textContent).toBe('0');
-    expect(value?.classList.contains('text-error')).toBe(false);
+    expect(value?.classList.contains('text-error-strong')).toBe(false);
   });
 
   it('renders N/A as the cache hit rate when prompt tokens are 0', () => {
@@ -236,18 +248,26 @@ describe('TokensTab', () => {
       tokens: makeTokenUsage({
         promptTokenCount: 0,
         cachedContentTokenCount: 0,
+        totalTokenCount: 820,
         calls: [
-          makeTokenCall({ promptTokenCount: 0, cachedContentTokenCount: 0 }),
+          makeTokenCall({
+            promptTokenCount: 0,
+            cachedContentTokenCount: 0,
+            totalTokenCount: 500,
+          }),
         ],
       }),
     });
 
     render(<TokensTab serverReport={report} />);
 
-    const cacheHitRates = screen
-      .getAllByText(DEBUG_TOKEN_LABELS.cacheHitRate)
-      .map((label) => label.nextElementSibling?.textContent);
-    expect(cacheHitRates).toEqual(['N/A', 'N/A']);
+    const callList = screen.getByRole('listitem').querySelector('dl');
+    expect(
+      readFieldValue(getTotalsList(), DEBUG_TOKEN_TOTAL_LABELS.cacheHitRate),
+    ).toBe('N/A');
+    expect(readFieldValue(callList, DEBUG_TOKEN_CALL_LABELS.cacheHitRate)).toBe(
+      'N/A',
+    );
   });
 
   it('renders per-call breakdown with phase, model, round, and token counts', () => {
@@ -261,6 +281,7 @@ describe('TokensTab', () => {
       promptTokenCount: 1111,
       candidatesTokenCount: 222,
       thoughtsTokenCount: 55,
+      toolUsePromptTokenCount: 0,
       totalTokenCount: 1388,
     });
     const callWithoutRound = makeTokenCall({
@@ -270,6 +291,7 @@ describe('TokensTab', () => {
       promptTokenCount: 3333,
       candidatesTokenCount: 888,
       thoughtsTokenCount: 111,
+      toolUsePromptTokenCount: 0,
       totalTokenCount: 4332,
     });
     const report = makeServerReport({
@@ -277,6 +299,7 @@ describe('TokensTab', () => {
         promptTokenCount: 4444,
         candidatesTokenCount: 1110,
         thoughtsTokenCount: 166,
+        toolUsePromptTokenCount: 0,
         totalTokenCount: 5720,
         calls: [callWithRound, callWithoutRound],
       }),

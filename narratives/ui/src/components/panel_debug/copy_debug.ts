@@ -152,11 +152,8 @@ export const DEBUG_CONFIG_LABELS = {
   thinkingLevel: 'Thinking level',
 } as const;
 
-/**
- * Labels of the token fields. The first nine entries label the turn totals.
- * The `call*` entries label the fields of each call card.
- */
-export const DEBUG_TOKEN_LABELS = {
+/** Labels of a turn's token totals on the Tokens and Overview tabs. */
+export const DEBUG_TOKEN_TOTAL_LABELS = {
   promptTokens: 'Prompt tokens',
   cachedTokens: 'Cached tokens',
   uncachedPrompt: 'Uncached prompt',
@@ -166,14 +163,18 @@ export const DEBUG_TOKEN_LABELS = {
   toolUsePrompt: 'Tool-use prompt',
   totalTokens: 'Total tokens',
   interruptedStreams: 'Interrupted streams',
-  callPrompt: 'Prompt',
-  callCached: 'Cached',
-  callUncached: 'Uncached',
-  callCacheHitRate: 'Cache hit rate',
-  callCandidates: 'Candidates',
-  callThoughts: 'Thoughts',
-  callToolUsePrompt: 'Tool-use prompt',
-  callTotal: 'Total',
+} as const;
+
+/** Labels of the token fields on the card of one model call. */
+export const DEBUG_TOKEN_CALL_LABELS = {
+  prompt: 'Prompt',
+  cached: 'Cached',
+  uncached: 'Uncached',
+  cacheHitRate: 'Cache hit rate',
+  candidates: 'Candidates',
+  thoughts: 'Thoughts',
+  toolUsePrompt: 'Tool-use prompt',
+  total: 'Total',
 } as const;
 
 /** Fallback provenance name for a facet without a title or label. */
@@ -201,11 +202,14 @@ export const TOOL_CALL_ERROR_MARKER = ' · error';
 export const formatTokenCallsHeading = (count: number): string =>
   `Token calls (${count})`;
 
-// The cache hit rate is shown with one decimal place. The ratio is multiplied
-// by PERCENT_TENTHS_SCALE, rounded to a whole number, and divided by
-// PERCENT_TENTHS_DIVISOR to give the percentage.
-const PERCENT_TENTHS_SCALE = 1000;
-const PERCENT_TENTHS_DIVISOR = 10;
+/**
+ * Formats a ratio as a percentage with at most one decimal place. The locale
+ * is the browser's, as it is for the token counts shown beside the rate.
+ */
+const CACHE_HIT_RATE_FORMATTER = new Intl.NumberFormat(undefined, {
+  style: 'percent',
+  maximumFractionDigits: 1,
+});
 
 /**
  * Returns `cachedTokens`, or 0 when it is negative or is not a finite number.
@@ -231,13 +235,14 @@ export const computeUncachedPromptTokens = (
 
 /**
  * Returns the cache hit rate as text, such as `72.4%`. The rate is the cached
- * tokens divided by the prompt tokens, rounded to one decimal place and never
- * above `100%`. Returns `N/A` when `promptTokens` is not a positive finite
- * number, because the rate cannot be computed.
+ * tokens divided by the prompt tokens. It is shown with at most one decimal
+ * place, so a whole value reads `50%`, and it is never above `100%`. Returns
+ * `N/A` when `promptTokens` is not a positive finite number, because the rate
+ * cannot be computed.
  */
 export const formatCacheHitRate = (
-  cachedTokens: number,
   promptTokens: number,
+  cachedTokens: number,
 ): string => {
   if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
     return DEBUG_PANEL_COPY.notApplicableFallback;
@@ -246,9 +251,7 @@ export const formatCacheHitRate = (
     1,
     normalizeCachedTokens(cachedTokens) / promptTokens,
   );
-  const roundedPercent =
-    Math.round(hitRatio * PERCENT_TENTHS_SCALE) / PERCENT_TENTHS_DIVISOR;
-  return `${roundedPercent}%`;
+  return CACHE_HIT_RATE_FORMATTER.format(hitRatio);
 };
 
 /** Returns the cached tables section heading for count tables. */

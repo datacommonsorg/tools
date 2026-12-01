@@ -83,14 +83,14 @@ describe('formatCacheHitRate', () => {
     // Test: Cache hit rate of a partly cached prompt.
     // Situation: 500 of 1,000 prompt tokens were read from the cache.
     // Expectation: The rate is 50%.
-    expect(formatCacheHitRate(500, 1000)).toBe('50%');
+    expect(formatCacheHitRate(1000, 500)).toBe('50%');
   });
 
   it('formats a prompt without cached tokens as 0%', () => {
     // Test: Cache hit rate without a cache hit.
     // Situation: The prompt has 1,000 tokens and 0 cached tokens.
     // Expectation: The rate is 0%.
-    expect(formatCacheHitRate(0, 1000)).toBe('0%');
+    expect(formatCacheHitRate(1000, 0)).toBe('0%');
   });
 
   it('formats a fully cached prompt as 100%', () => {
@@ -100,14 +100,16 @@ describe('formatCacheHitRate', () => {
     expect(formatCacheHitRate(1000, 1000)).toBe('100%');
   });
 
-  it('rounds a fractional rate to one decimal place', () => {
+  it('rounds a fractional rate to at most one decimal place', () => {
     // Test: Rounding of the cache hit rate.
     // Situation: The cached share is 72.4% exactly, then one third, which
-    //   rounds down, and two thirds, which rounds up.
-    // Expectation: The rates are 72.4%, 33.3%, and 66.7%.
-    expect(formatCacheHitRate(724, 1000)).toBe('72.4%');
-    expect(formatCacheHitRate(1, 3)).toBe('33.3%');
-    expect(formatCacheHitRate(2, 3)).toBe('66.7%');
+    //   rounds down, two thirds, which rounds up, and 50.05%, which is halfway
+    //   between two tenths.
+    // Expectation: The rates are 72.4%, 33.3%, 66.7%, and 50.1%.
+    expect(formatCacheHitRate(1000, 724)).toBe('72.4%');
+    expect(formatCacheHitRate(3, 1)).toBe('33.3%');
+    expect(formatCacheHitRate(3, 2)).toBe('66.7%');
+    expect(formatCacheHitRate(2000, 1001)).toBe('50.1%');
   });
 
   it('returns the not-applicable fallback when the prompt tokens are not a positive finite number', () => {
@@ -118,18 +120,18 @@ describe('formatCacheHitRate', () => {
 
     expect(fallback).toBe('N/A');
     expect(formatCacheHitRate(0, 0)).toBe(fallback);
-    expect(formatCacheHitRate(5, -10)).toBe(fallback);
-    expect(formatCacheHitRate(5, Number.NaN)).toBe(fallback);
-    expect(formatCacheHitRate(5, Number.POSITIVE_INFINITY)).toBe(fallback);
+    expect(formatCacheHitRate(-10, 5)).toBe(fallback);
+    expect(formatCacheHitRate(Number.NaN, 5)).toBe(fallback);
+    expect(formatCacheHitRate(Number.POSITIVE_INFINITY, 5)).toBe(fallback);
   });
 
   it('counts cached tokens that are negative or not finite as 0', () => {
     // Test: Cached token validation.
     // Situation: The cached token count is negative, NaN, or infinite.
     // Expectation: The rate is 0% in each case.
-    expect(formatCacheHitRate(-250, 1000)).toBe('0%');
-    expect(formatCacheHitRate(Number.NaN, 1000)).toBe('0%');
-    expect(formatCacheHitRate(Number.POSITIVE_INFINITY, 1000)).toBe('0%');
+    expect(formatCacheHitRate(1000, -250)).toBe('0%');
+    expect(formatCacheHitRate(1000, Number.NaN)).toBe('0%');
+    expect(formatCacheHitRate(1000, Number.POSITIVE_INFINITY)).toBe('0%');
   });
 
   it('caps the rate at 100% when the cached tokens exceed the prompt tokens', () => {
@@ -137,6 +139,6 @@ describe('formatCacheHitRate', () => {
     // Situation: A malformed report holds more cached tokens than prompt
     //   tokens.
     // Expectation: The rate is 100%.
-    expect(formatCacheHitRate(1500, 1000)).toBe('100%');
+    expect(formatCacheHitRate(1000, 1500)).toBe('100%');
   });
 });
