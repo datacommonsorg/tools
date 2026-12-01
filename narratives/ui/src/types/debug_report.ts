@@ -33,17 +33,50 @@ export interface ServerDebugTokenCall {
   readonly phase: string;
   readonly model: string;
   readonly round: number | null;
+  /**
+   * The number of prompt tokens in the call. This number includes the cached
+   * tokens.
+   */
   readonly promptTokenCount: number;
+  /** The number of prompt tokens that Gemini read from its cache. */
+  readonly cachedContentTokenCount: number;
   readonly candidatesTokenCount: number;
   readonly thoughtsTokenCount: number;
+  /**
+   * The number of tokens in tool-use prompts. Gemini reports this number
+   * separately, so `promptTokenCount` does not include it.
+   */
+  readonly toolUsePromptTokenCount: number;
   readonly totalTokenCount: number;
+  /**
+   * The Vertex AI traffic tier that served the call, such as `ON_DEMAND`. The
+   * value is `null` when Gemini does not report a tier, which is always the
+   * case outside Vertex AI.
+   */
+  readonly trafficType: string | null;
 }
 
 export interface ServerDebugTokenUsage {
+  /**
+   * The number of prompt tokens in the turn. This number includes the cached
+   * tokens.
+   */
   readonly promptTokenCount: number;
+  /** The number of prompt tokens that Gemini read from its cache. */
+  readonly cachedContentTokenCount: number;
   readonly candidatesTokenCount: number;
   readonly thoughtsTokenCount: number;
+  /**
+   * The number of tokens in tool-use prompts. Gemini reports this number
+   * separately, so `promptTokenCount` does not include it.
+   */
+  readonly toolUsePromptTokenCount: number;
   readonly totalTokenCount: number;
+  /**
+   * The number of streamed model calls that stopped before they reported
+   * token counts. The token totals do not include those calls.
+   */
+  readonly interruptedStreamCalls: number;
   readonly calls: readonly ServerDebugTokenCall[];
 }
 
@@ -269,17 +302,23 @@ export const parseServerDebugReport = (
         model: readString(call.model),
         round: readNullableNumber(call.round),
         promptTokenCount: readNumber(call.prompt_token_count),
+        cachedContentTokenCount: readNumber(call.cached_content_token_count),
         candidatesTokenCount: readNumber(call.candidates_token_count),
         thoughtsTokenCount: readNumber(call.thoughts_token_count),
+        toolUsePromptTokenCount: readNumber(call.tool_use_prompt_token_count),
         totalTokenCount: readNumber(call.total_token_count),
+        trafficType: readNullableString(call.traffic_type),
       }))
     : [];
 
   const tokens: ServerDebugTokenUsage = {
     promptTokenCount: readNumber(tokensRaw.prompt_token_count),
+    cachedContentTokenCount: readNumber(tokensRaw.cached_content_token_count),
     candidatesTokenCount: readNumber(tokensRaw.candidates_token_count),
     thoughtsTokenCount: readNumber(tokensRaw.thoughts_token_count),
+    toolUsePromptTokenCount: readNumber(tokensRaw.tool_use_prompt_token_count),
     totalTokenCount: readNumber(tokensRaw.total_token_count),
+    interruptedStreamCalls: readNumber(tokensRaw.interrupted_stream_calls),
     calls,
   };
 

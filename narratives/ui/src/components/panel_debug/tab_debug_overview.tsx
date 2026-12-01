@@ -22,6 +22,8 @@
 import {
   DEBUG_PANEL_COPY,
   DEBUG_SECTION_HEADINGS,
+  DEBUG_TOKEN_LABELS,
+  formatCacheHitRate,
 } from '@/src/components/panel_debug/copy_debug';
 import type { TurnDebugReport } from '@/src/components/panel_debug/report_debug';
 import {
@@ -192,8 +194,16 @@ export const OverviewTab = ({
                 valueClassName="font-medium"
               />
               <DebugField
-                label="Total tokens"
+                label={DEBUG_TOKEN_LABELS.totalTokens}
                 value={serverReport.tokens.totalTokenCount.toLocaleString()}
+                valueClassName="font-medium"
+              />
+              <DebugField
+                label={DEBUG_TOKEN_LABELS.cacheHitRate}
+                value={formatCacheHitRate(
+                  serverReport.tokens.cachedContentTokenCount,
+                  serverReport.tokens.promptTokenCount,
+                )}
                 valueClassName="font-medium"
               />
             </>

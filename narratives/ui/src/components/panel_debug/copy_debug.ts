@@ -16,7 +16,8 @@
 
 /**
  * @fileoverview User-visible copy, section headings, and detail labels for the
- * turn debug panel and its tabs.
+ * turn debug panel and its tabs. It also holds the two helpers that compute the
+ * cache figures shown on the Tokens and Overview tabs.
  */
 
 import type { TurnDebugOutcome } from '@/src/components/panel_debug/report_debug';
@@ -36,6 +37,7 @@ export const DEBUG_PANEL_COPY = {
   scrollTabsRightLabel: 'Scroll tabs right',
   noneFallback: 'None',
   notRecordedFallback: 'Not recorded',
+  notApplicableFallback: 'N/A',
   unnamedSource: 'Unnamed source',
   serverTurnDuration: 'Server turn duration',
   yes: 'Yes',
@@ -150,6 +152,30 @@ export const DEBUG_CONFIG_LABELS = {
   thinkingLevel: 'Thinking level',
 } as const;
 
+/**
+ * Labels of the token fields. The first nine entries label the turn totals.
+ * The `call*` entries label the fields of each call card.
+ */
+export const DEBUG_TOKEN_LABELS = {
+  promptTokens: 'Prompt tokens',
+  cachedTokens: 'Cached tokens',
+  uncachedPrompt: 'Uncached prompt',
+  cacheHitRate: 'Cache hit rate',
+  candidateTokens: 'Candidate tokens',
+  thoughtTokens: 'Thought tokens',
+  toolUsePrompt: 'Tool-use prompt',
+  totalTokens: 'Total tokens',
+  interruptedStreams: 'Interrupted streams',
+  callPrompt: 'Prompt',
+  callCached: 'Cached',
+  callUncached: 'Uncached',
+  callCacheHitRate: 'Cache hit rate',
+  callCandidates: 'Candidates',
+  callThoughts: 'Thoughts',
+  callToolUsePrompt: 'Tool-use prompt',
+  callTotal: 'Total',
+} as const;
+
 /** Fallback provenance name for a facet without a title or label. */
 export const UNNAMED_SOURCE_LABEL = '(unnamed source)';
 
@@ -174,6 +200,56 @@ export const TOOL_CALL_ERROR_MARKER = ' · error';
 /** Returns the token calls section heading for count calls. */
 export const formatTokenCallsHeading = (count: number): string =>
   `Token calls (${count})`;
+
+// The cache hit rate is shown with one decimal place. The ratio is multiplied
+// by PERCENT_TENTHS_SCALE, rounded to a whole number, and divided by
+// PERCENT_TENTHS_DIVISOR to give the percentage.
+const PERCENT_TENTHS_SCALE = 1000;
+const PERCENT_TENTHS_DIVISOR = 10;
+
+/**
+ * Returns `cachedTokens`, or 0 when it is negative or is not a finite number.
+ */
+const normalizeCachedTokens = (cachedTokens: number): number =>
+  Number.isFinite(cachedTokens) && cachedTokens > 0 ? cachedTokens : 0;
+
+/**
+ * Returns the number of prompt tokens that Gemini did not read from its cache.
+ * The prompt token count includes the cached tokens, so this is the prompt
+ * count minus the cached count. The result is never negative. It is 0 when
+ * `promptTokens` is not a positive finite number.
+ */
+export const computeUncachedPromptTokens = (
+  promptTokens: number,
+  cachedTokens: number,
+): number => {
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+    return 0;
+  }
+  return Math.max(0, promptTokens - normalizeCachedTokens(cachedTokens));
+};
+
+/**
+ * Returns the cache hit rate as text, such as `72.4%`. The rate is the cached
+ * tokens divided by the prompt tokens, rounded to one decimal place and never
+ * above `100%`. Returns `N/A` when `promptTokens` is not a positive finite
+ * number, because the rate cannot be computed.
+ */
+export const formatCacheHitRate = (
+  cachedTokens: number,
+  promptTokens: number,
+): string => {
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+    return DEBUG_PANEL_COPY.notApplicableFallback;
+  }
+  const hitRatio = Math.min(
+    1,
+    normalizeCachedTokens(cachedTokens) / promptTokens,
+  );
+  const roundedPercent =
+    Math.round(hitRatio * PERCENT_TENTHS_SCALE) / PERCENT_TENTHS_DIVISOR;
+  return `${roundedPercent}%`;
+};
 
 /** Returns the cached tables section heading for count tables. */
 export const formatCachedTablesHeading = (count: number): string =>
