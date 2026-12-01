@@ -12,6 +12,7 @@ architecture and protocols, see [`architecture.md`](architecture.md).
 
 - [Prerequisites & installation](#prerequisites--installation)
 - [Running locally](#running-locally)
+- [Token fields in the debug drawer](#token-fields-in-the-debug-drawer)
 - [Workspace scripts](#workspace-scripts)
 - [Testing & linting](#testing--linting)
 - [Repository layout](#repository-layout)
@@ -101,7 +102,8 @@ against an already-deployed Cloud Run backend.
 
 4. Open `http://localhost:3000` in your browser. Opening
    `http://localhost:3000/?debug` enables the per-turn debug drawer and JSON
-   export on settled turns.
+   export on settled turns (see
+   [Token fields in the debug drawer](#token-fields-in-the-debug-drawer)).
 
 #### Optional: Verify the local agent API directly
 
@@ -172,6 +174,52 @@ so the page shows chat as enabled. When the agent is reachable and chat is
 enabled, agent-provided reCAPTCHA keys take precedence and local keys fill in
 any missing ones. A production build leaves the element empty for the agent
 server to stamp.
+
+## Token fields in the debug drawer
+
+The debug drawer is available on a settled turn when the page URL has `?debug`
+or when the agent's debug report mode is `on` (see
+[Turn debug reports](deployment.md#turn-debug-reports-debug_report-and-build_sha)).
+Its Tokens tab shows the token counts that Gemini reported for the turn. The
+Token totals section covers the whole turn:
+
+| Field | Meaning | Report value |
+| :--- | :--- | :--- |
+| Prompt tokens | Tokens in the prompt, cached tokens included | `prompt_token_count` |
+| Cached tokens | Prompt tokens that Gemini read from its cache | `cached_content_token_count` |
+| Uncached prompt | Prompt tokens minus Cached tokens | Computed in the browser |
+| Cache hit rate | Cached tokens as a share of Prompt tokens | Computed in the browser |
+| Candidate tokens | Tokens in the model's response | `candidates_token_count` |
+| Thought tokens | Tokens of the model's thinking | `thoughts_token_count` |
+| Tool-use prompt | Tokens in tool-use prompts | `tool_use_prompt_token_count` |
+| Total tokens | The total that Gemini reported | `total_token_count` |
+| Interrupted streams | Streamed calls that were cut off | `interrupted_stream_calls` |
+
+More detail on some fields:
+
+- **Cache hit rate:** The rate is shown with at most one decimal place. It
+  reads `N/A` when Prompt tokens is 0.
+- **Tool-use prompt:** Gemini reports this count separately, so Prompt tokens
+  does not include it.
+- **Total tokens:** As Gemini reports it, the total is the sum of Prompt
+  tokens, Candidate tokens, Thought tokens, and Tool-use prompt.
+- **Interrupted streams:** This is the number of discovery and synthesis calls
+  that stopped before they reported token counts. The other totals do not
+  include the tokens of those calls. A count above 0 is shown in the error
+  color.
+
+Each card under Token calls covers one model call. Its header shows the phase,
+the discovery round when the call has one, and the model. On Vertex AI, a badge
+beside the model shows the traffic tier that served the call (`traffic_type`,
+for example `ON_DEMAND`). The card then shows the same counts as the totals
+under shorter labels (Prompt, Cached, Uncached, Cache hit rate, Candidates,
+Thoughts, Tool-use prompt, and Total). A card does not have an Interrupted
+streams field.
+
+The Summary counts section of the Overview tab repeats Total tokens and Cache
+hit rate. The report values are the same ones that the `chat_turn` log record
+holds, and [The `chat_turn` record](deployment.md#the-chat_turn-record) defines
+them in full.
 
 ## Workspace scripts
 

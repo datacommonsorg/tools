@@ -86,9 +86,12 @@ const makeServerReport = (
   titleOutcome: 'emitted',
   tokens: {
     promptTokenCount: 1000,
+    cachedContentTokenCount: 0,
     candidatesTokenCount: 200,
     thoughtsTokenCount: 100,
+    toolUsePromptTokenCount: 0,
     totalTokenCount: 1300,
+    interruptedStreamCalls: 0,
     calls: [],
   },
   tables,

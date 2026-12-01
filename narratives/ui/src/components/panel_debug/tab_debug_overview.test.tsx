@@ -21,6 +21,7 @@
 
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEBUG_SECTION_HEADINGS } from '@/src/components/panel_debug/copy_debug';
 import type { TurnDebugReport } from '@/src/components/panel_debug/report_debug';
 import { OverviewTab } from '@/src/components/panel_debug/tab_debug_overview';
 import type { ServerDebugReport } from '@/src/types/debug_report';
@@ -65,9 +66,12 @@ const makeServerReport = (
   titleOutcome: 'omitted',
   tokens: {
     promptTokenCount: 5000,
+    cachedContentTokenCount: 1250,
     candidatesTokenCount: 1200,
     thoughtsTokenCount: 300,
+    toolUsePromptTokenCount: 0,
     totalTokenCount: 6500,
+    interruptedStreamCalls: 0,
     calls: [],
   },
   tables: [
@@ -336,6 +340,70 @@ describe('OverviewTab', () => {
     expect(screen.getByText('4 / 1')).toBeDefined(); // Charts emitted / rejected
     expect(screen.getByText('omitted')).toBeDefined(); // Title outcome
     expect(screen.getByText('6,500')).toBeDefined(); // Total tokens
+  });
+
+  it.each([
+    {
+      situation: 'cache hit',
+      cachedTokens: 1250,
+      promptTokens: 5000,
+      totalTokens: 6500,
+      total: '6,500',
+      rate: '25%',
+    },
+    {
+      situation: 'cache miss',
+      cachedTokens: 0,
+      promptTokens: 5000,
+      totalTokens: 6500,
+      total: '6,500',
+      rate: '0%',
+    },
+    {
+      situation: 'turn without prompt tokens',
+      cachedTokens: 0,
+      promptTokens: 0,
+      totalTokens: 1500,
+      total: '1,500',
+      rate: 'N/A',
+    },
+  ])('renders cache hit rate $rate after total tokens for a $situation', ({
+    cachedTokens,
+    promptTokens,
+    totalTokens,
+    total,
+    rate,
+  }) => {
+    // Test: Cache hit rate in the summary counts.
+    // Situation: The serverReport totals hold the given cached, prompt, and
+    //   total token counts: a quarter of the prompt cached, 0 cached tokens,
+    //   or 0 prompt tokens.
+    // Expectation: The summary counts section ends with Total tokens followed
+    //   by Cache hit rate, which shows 25%, 0%, or N/A.
+    const baseTokens = makeServerReport().tokens;
+    const serverReport = makeServerReport({
+      tokens: {
+        ...baseTokens,
+        cachedContentTokenCount: cachedTokens,
+        promptTokenCount: promptTokens,
+        totalTokenCount: totalTokens,
+      },
+    });
+    render(<OverviewTab report={makeReport()} serverReport={serverReport} />);
+
+    const summaryTerms = Array.from(
+      screen
+        .getByText(DEBUG_SECTION_HEADINGS.summaryCounts)
+        .closest('section')
+        ?.querySelectorAll('dt') ?? [],
+    );
+    const lastFields = summaryTerms
+      .slice(-2)
+      .map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+    expect(lastFields).toEqual([
+      ['Total tokens', total],
+      ['Cache hit rate', rate],
+    ]);
   });
 
   it('prefers serverReport.terminalReason over outcome.reason when both are present', () => {
