@@ -152,6 +152,42 @@ export const DEBUG_CONFIG_LABELS = {
   thinkingLevel: 'Thinking level',
 } as const;
 
+/** Field labels on the overview view. */
+export const DEBUG_OVERVIEW_LABELS = {
+  kind: 'Kind',
+  terminalReason: 'Terminal reason',
+  serverTerminalState: 'Server terminal state',
+  clarification: 'Clarification',
+  queryPattern: 'Query pattern',
+  truncated: 'Truncated',
+  refusalMessage: 'Refusal message',
+  errorDetail: 'Error detail',
+  pipelinePhase: 'Pipeline phase',
+  turnIndex: 'Turn index',
+  idempotencyKey: 'Idempotency key',
+  serverTurnId: 'Server turn ID',
+  toolCalls: 'Tool calls',
+  thoughts: 'Thoughts',
+  answerBlocks: 'Answer blocks',
+  citations: 'Citations',
+  cachedTables: 'Cached tables',
+  mcpIterations: 'MCP iterations',
+  processingRetries: 'Processing retries',
+  chartsEmittedRejected: 'Charts emitted / rejected',
+  title: 'Title',
+  signedInWindow: 'Signed in window',
+  compactedSummary: 'Compacted summary',
+  stateSlots: 'State slots',
+} as const;
+
+/** Field labels of a chart block on the response view. */
+export const DEBUG_RESPONSE_CHART_LABELS = {
+  type: 'Type',
+  title: 'Title',
+  places: 'Places',
+  variables: 'Variables',
+} as const;
+
 /** Labels of a turn's token totals on the Tokens and Overview tabs. */
 export const DEBUG_TOKEN_TOTAL_LABELS = {
   promptTokens: 'Prompt tokens',
@@ -317,6 +353,10 @@ export const formatDurationMs = (durationMs: number): string =>
 /** Formats thoughts section heading with count. */
 export const formatThoughtsHeading = (count: number): string =>
   `Thoughts (${count})`;
+
+/** Formats the license line of a citation. */
+export const formatCitationLicense = (license: string): string =>
+  `License: ${license}`;
 
 /** Formats answer block heading with index and type. */
 export const formatAnswerBlockHeading = (index: number, type: string): string =>

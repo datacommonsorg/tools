@@ -23,8 +23,10 @@ import { Link } from '@/src/components/link';
 import {
   DEBUG_EMPTY_STATE_MESSAGES,
   DEBUG_PANEL_COPY,
+  DEBUG_RESPONSE_CHART_LABELS,
   DEBUG_SECTION_HEADINGS,
   formatAnswerBlockHeading,
+  formatCitationLicense,
   formatOutcomeResponseNote,
 } from '@/src/components/panel_debug/copy_debug';
 import type {
@@ -86,16 +88,16 @@ export const ResponseTab = ({ outcome, response }: ResponseTabProps) => {
                 {block.type === 'chart' && (
                   <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-body-medium">
                     <DebugField
-                      label="Type"
+                      label={DEBUG_RESPONSE_CHART_LABELS.type}
                       value={block.chart.vizType}
                       valueClassName="font-medium"
                     />
                     <DebugField
-                      label="Title"
+                      label={DEBUG_RESPONSE_CHART_LABELS.title}
                       value={block.chart.title ?? DEBUG_PANEL_COPY.noneFallback}
                     />
                     <DebugField
-                      label="Places"
+                      label={DEBUG_RESPONSE_CHART_LABELS.places}
                       value={
                         block.chart.placeDcids &&
                         block.chart.placeDcids.length > 0
@@ -106,7 +108,7 @@ export const ResponseTab = ({ outcome, response }: ResponseTabProps) => {
                       valueClassName={`${DEBUG_MONO_TEXT_CLASSES} break-words`}
                     />
                     <DebugField
-                      label="Variables"
+                      label={DEBUG_RESPONSE_CHART_LABELS.variables}
                       value={
                         block.chart.variableDcids.length > 0
                           ? block.chart.variableDcids.join(', ')
@@ -162,7 +164,7 @@ export const ResponseTab = ({ outcome, response }: ResponseTabProps) => {
                   )}
                   {source.license && (
                     <span className="text-caption text-on-surface-variant">
-                      {`License: ${source.license}`}
+                      {formatCitationLicense(source.license)}
                     </span>
                   )}
                 </li>
