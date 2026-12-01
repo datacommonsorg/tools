@@ -45,7 +45,7 @@ alert_notification_channels = []
 # public -> nothing, allUsers already covers everyone.
 authorized_members = [REPLACE_AUTHORIZED_MEMBERS]
 
-# Public Data Commons origin serving the versioned REST API and /mcp.
+# Public Data Commons origin serving the versioned REST API and /mcp/v1.
 public_dc_url = "REPLACE_PUBLIC_DC_URL"
 
 # Browser-side chart web component bundle URL and data API origin. Empty leaves

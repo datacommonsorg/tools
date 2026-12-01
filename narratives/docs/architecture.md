@@ -29,7 +29,7 @@ configuration work under the hood.
 │              │                 ┌──────────────────────┐
 │              │                 │ Data Commons MCP     │
 │              │                 │ (api.datacommons.org │
-│              │                 │  /mcp)               │
+│              │                 │  /mcp/v1)            │
 │              │                 └──────────────────────┘
 │              │  HTTP
 │              └───────►┌────────────────────┐

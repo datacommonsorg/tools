@@ -76,10 +76,10 @@ def credentials(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     "url",
     [
-        "https://api.datacommons.org/mcp",
-        "https://autopush.api.datacommons.org/mcp",
-        "https://dev.api.datacommons.org/mcp",
-        "https://staging.api.datacommons.org/mcp",
+        "https://api.datacommons.org/mcp/v1",
+        "https://autopush.api.datacommons.org/mcp/v1",
+        "https://dev.api.datacommons.org/mcp/v1",
+        "https://staging.api.datacommons.org/mcp/v1",
         "https://datacommons.org/api",
     ],
 )
@@ -87,7 +87,8 @@ def test_public_data_commons_gets_the_api_key(url: str) -> None:
     # Test: Credential selection for public Data Commons endpoints.
     # Situation: The target URL points to an allowlisted public Data Commons
     #   host (`api.datacommons.org`, `autopush.api.datacommons.org`,
-    #   `staging.api.datacommons.org`, or `datacommons.org`).
+    #   `dev.api.datacommons.org`, `staging.api.datacommons.org`, or
+    #   `datacommons.org`). The API hosts use the `/mcp/v1` endpoint path.
     # Expectation: `attach_auth` sets the `X-API-Key` header to `DC_API_KEY`
     #   and does not attach an `Authorization` Bearer token.
     headers: dict[str, str] = {}
@@ -135,7 +136,7 @@ def test_dc_api_key_takes_precedence_over_secret_manager(
     gcp_auth.reset_dc_api_key()
 
     headers: dict[str, str] = {}
-    gcp_auth.attach_auth(headers, "https://api.datacommons.org/mcp")
+    gcp_auth.attach_auth(headers, "https://api.datacommons.org/mcp/v1")
     assert headers == {"X-API-Key": "env-key"}
     assert not secret_called
 
@@ -159,13 +160,13 @@ def test_dc_api_key_secret_is_loaded_from_secret_manager(
     gcp_auth.reset_dc_api_key()
 
     headers1: dict[str, str] = {}
-    gcp_auth.attach_auth(headers1, "https://api.datacommons.org/mcp")
+    gcp_auth.attach_auth(headers1, "https://api.datacommons.org/mcp/v1")
     assert headers1 == {"X-API-Key": "secret-loaded-key"}
     assert fetch_calls == [("mixer-api-key", DC_API_KEY_SECRET_ENV)]
 
     # Second call should use cache without fetching again
     headers2: dict[str, str] = {}
-    gcp_auth.attach_auth(headers2, "https://api.datacommons.org/mcp")
+    gcp_auth.attach_auth(headers2, "https://api.datacommons.org/mcp/v1")
     assert headers2 == {"X-API-Key": "secret-loaded-key"}
     assert len(fetch_calls) == 1
 
@@ -198,7 +199,7 @@ def test_no_api_key_configured_attaches_nothing(
     gcp_auth.reset_dc_api_key()
 
     headers: dict[str, str] = {}
-    gcp_auth.attach_auth(headers, "https://api.datacommons.org/mcp")
+    gcp_auth.attach_auth(headers, "https://api.datacommons.org/mcp/v1")
     assert headers == {}
 
 

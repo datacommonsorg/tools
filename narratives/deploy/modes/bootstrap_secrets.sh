@@ -75,7 +75,7 @@ run_bootstrap_secrets() {
             dc_probe="${PUBLIC_DC_URL:-https://api.datacommons.org}"
             log_info "Checking DC_API_KEY against ${dc_probe} ..."
             dc_code=$(curl -s --max-time 30 -o /dev/null -w "%{http_code}" \
-                -X POST "${dc_probe}/mcp" \
+                -X POST "${dc_probe}/mcp/v1" \
                 -H "Content-Type: application/json" \
                 -H "Accept: application/json, text/event-stream" \
                 -H "X-API-Key: ${value}" \
