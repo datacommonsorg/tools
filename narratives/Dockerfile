@@ -49,6 +49,8 @@ FROM python-base AS agent-builder
 # rebuilding an old commit still uses the uv that produced its lockfile.
 COPY --from=ghcr.io/astral-sh/uv:0.10.2 /uv /usr/local/bin/uv
 
+# UV_PYTHON_DOWNLOADS=never keeps `.venv` bound to `python-base` rather than
+# a managed interpreter downloaded outside `/app/.venv`.
 ENV UV_LINK_MODE=copy \
     UV_NO_CACHE=1 \
     UV_PYTHON_DOWNLOADS=never
@@ -56,10 +58,11 @@ ENV UV_LINK_MODE=copy \
 WORKDIR /app
 
 # Install dependencies before app source for layer caching; `--no-build` fails
-# fast if a dependency lacks a prebuilt musllinux wheel (no compiler in image).
+# fast if a dependency lacks a prebuilt wheel (musllinux or pure-Python).
 COPY agent/pyproject.toml agent/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --no-build
 
+# `--no-editable` installs into `.venv` so `/app/src` stays out of `runtime`.
 COPY agent/src/ ./src/
 RUN uv sync --frozen --no-dev --no-editable
 
@@ -82,11 +85,12 @@ WORKDIR /app
 RUN apk upgrade --no-cache \
     && apk add --no-cache tzdata ca-certificates
 
-# Non-root user; UID/GID 10001 matches GKE's containerSecurityContext.
+# Non-root user; UID/GID 10001 matches GKE's containerSecurityContext in
+# datacommons-website.
 RUN addgroup -g 10001 appuser \
     && adduser -D -u 10001 -G appuser -s /sbin/nologin appuser
 
-COPY --from=agent-builder /app/.venv ./.venv
+COPY --from=agent-builder /app/.venv ./.venv/
 COPY --from=ui-builder /build/ui/dist ./static/
 COPY defaults/ ./defaults/
 

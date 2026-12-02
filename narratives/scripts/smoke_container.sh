@@ -13,139 +13,197 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# In-container smoke test for the Narratives runtime image under GKE's
-# containerSecurityContext constraints (UID 10001, read-only rootfs, dropped
-# capabilities, /tmp tmpfs).
-#
-# Usage:
-#   bash scripts/smoke_container.sh <image>
+# Pre-deploy local/CI container smoke test for the Narratives runtime image
+# under GKE's containerSecurityContext constraints (defined in
+# datacommons-website). For post-deploy live-URL checks, see deploy/smoke.sh.
 
 set -euo pipefail
 
-if [[ $# -ne 1 || -z "$1" ]]; then
-  echo "Usage: $0 <image>" >&2
-  exit 2
-fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+readonly SCRIPT_DIR
+readonly PROBE_SCRIPT="${SCRIPT_DIR}/smoke_probe.py"
 
-readonly IMG="$1"
+readonly EXPECTED_ARCH="amd64"
+readonly EXPECTED_UID_GID="10001:10001"
+readonly READY_TIMEOUT_SECS=30
+readonly PROBE_TIMEOUT_SECS=2
+readonly POLL_INTERVAL_SECS=1
+readonly STOP_TIMEOUT_SECS=15
+readonly GKE_INGRESS_PORT=8080
+readonly SIDECAR_FALLBACK_PORT=5002
 
-ARCH="$(docker inspect --format '{{.Architecture}}' "$IMG")"
-if [[ "$ARCH" != "amd64" ]]; then
-  echo "FATAL: expected amd64 image, got $ARCH" >&2
-  exit 1
-fi
-
-readonly SEC_FLAGS=(
-  --user 10001:10001
+readonly BASE_SECURITY_FLAGS=(
   --read-only
   --tmpfs /tmp:size=64m
   --cap-drop=ALL
   --security-opt=no-new-privileges
 )
-
-# Verify build-only artifacts are absent and the app, packaged prompt
-# contracts, tzdata, and TLS CA roots load cleanly on Alpine/musl.
-docker run --rm "${SEC_FLAGS[@]}" -e HOME=/tmp "$IMG" python -c '
-import shutil
-import ssl
-import typing
-import zoneinfo
-from pathlib import Path
-
-from narratives_agent.server.app import app
-from narratives_agent.workflows.prompt_contracts import (
-    ContractAddendumName,
-    ContractName,
-    load_prompt_contract,
+readonly GKE_SECURITY_FLAGS=(
+  --user "${EXPECTED_UID_GID}"
+  "${BASE_SECURITY_FLAGS[@]}"
 )
 
-assert shutil.which("uv") is None, "uv should not ship in runtime image"
-for path in ("/app/src", "/app/pyproject.toml", "/app/uv.lock"):
-    assert not Path(path).exists(), f"unexpected build file: {path}"
-contract_names = (
-    *typing.get_args(ContractName.__value__),
-    *typing.get_args(ContractAddendumName.__value__),
-)
-assert contract_names, "no prompt contracts discovered"
-for name in contract_names:
-    assert load_prompt_contract(name), f"empty contract: {name}"
-assert zoneinfo.ZoneInfo("America/Los_Angeles")
-assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
-assert app is not None
-'
+CONTAINER_ID=""
 
-CID=""
+usage() {
+  cat <<'USAGE'
+Pre-deploy in-container smoke test for the Narratives runtime image.
+
+Usage: bash scripts/smoke_container.sh [--help] <image>
+
+Arguments:
+  <image>   Built Docker image tag or ID to verify.
+
+Options:
+  -h, --help  Show this help and exit.
+USAGE
+}
+
+# Remove any running test container on script exit or interruption.
+# Globals:
+#   CONTAINER_ID
 cleanup() {
-  if [[ -n "$CID" ]]; then
-    docker rm -f "$CID" >/dev/null 2>&1 || true
+  if [[ -n "${CONTAINER_ID}" ]]; then
+    docker rm -f "${CONTAINER_ID}" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
 
-# Boot the server, confirm uvicorn is PID 1, /healthz returns 200, and GET /
-# serves the stamped SPA shell, then verify SIGTERM exits cleanly with code 0.
-smoke_boot() {
-  local port="$1"
-  shift
-  CID="$(docker run -d "${SEC_FLAGS[@]}" "$@" "$IMG")"
-
-  local ready=0
-  local i
-  for ((i = 0; i < 30; i++)); do
-    if docker exec "$CID" python -c '
-import sys
-import urllib.request
-from pathlib import Path
-
-port = sys.argv[1]
-cmdline = Path("/proc/1/cmdline").read_bytes().replace(b"\x00", b" ").decode()
-assert cmdline.startswith("/app/.venv/bin/python") and "uvicorn" in cmdline, cmdline
-with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
-    assert r.status == 200, r.status
-' "$port" 2>/dev/null; then
-      ready=1
-      break
-    fi
-    sleep 1
-  done
-
-  if [[ "$ready" -ne 1 ]]; then
-    echo "FATAL: container failed /healthz on port $port" >&2
-    docker logs "$CID" >&2 || true
-    exit 1
-  fi
-
-  if ! docker exec "$CID" python -c '
-import sys
-import urllib.request
-
-port = sys.argv[1]
-with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r:
-    assert r.status == 200, r.status
-    body = r.read()
-assert b"<script id=\"runtime-config\" type=\"application/json\">{" in body, (
-    "missing stamped runtime-config script in GET / response"
-)
-' "$port"; then
-    echo "FATAL: container failed GET / check on port $port" >&2
-    docker logs "$CID" >&2 || true
-    exit 1
-  fi
-
-  docker stop --time=15 "$CID" >/dev/null
-  local exit_code
-  exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$CID")"
-  if [[ "$exit_code" != "0" ]]; then
-    echo "FATAL: expected exit code 0 on SIGTERM, got $exit_code" >&2
-    docker logs "$CID" >&2 || true
-    exit 1
-  fi
-
-  docker rm -f "$CID" >/dev/null
-  CID=""
+# Print failure diagnostics and container logs, then exit 1.
+# Globals:
+#   CONTAINER_ID
+# Arguments:
+#   $1: scenario label
+#   $2: expected listening port
+#   $3: failure reason
+fail_container() {
+  local scenario="$1"
+  local port="$2"
+  local reason="$3"
+  echo "FATAL: [${scenario}] port ${port}: ${reason}" >&2
+  docker logs "${CONTAINER_ID}" >&2 || true
+  exit 1
 }
 
-# GKE ingress shape (PORT set, HOME=/tmp).
-smoke_boot 8080 -e HOME=/tmp -e PORT=8080
-# Sidecar / Cloud Run fallback shape (PORT empty -> AGENT_PORT, default HOME).
-smoke_boot 5002 -e PORT= -e AGENT_PORT=5002
+# Confirm the image targets linux/amd64 (Cloud Run rejects arm64 silently).
+# Arguments:
+#   $1: image tag or ID
+check_architecture() {
+  local image="$1"
+  local arch
+  arch="$(docker inspect --format '{{.Architecture}}' "${image}")"
+  if [[ "${arch}" != "${EXPECTED_ARCH}" ]]; then
+    echo "FATAL: expected ${EXPECTED_ARCH} image, got ${arch}" >&2
+    exit 1
+  fi
+  echo "OK: image architecture is ${arch}"
+}
+
+# Verify default USER, build-artifact hygiene, native deps, prompt contracts,
+# defaults/ loading, tzdata, and CA roots without overriding `--user`.
+# Globals:
+#   BASE_SECURITY_FLAGS, PROBE_SCRIPT
+# Arguments:
+#   $1: image tag or ID
+check_image_contents() {
+  local image="$1"
+  if ! docker run --rm -i "${BASE_SECURITY_FLAGS[@]}" -e HOME=/tmp "${image}" \
+    python - image < "${PROBE_SCRIPT}"; then
+    echo "FATAL: image contents check failed for ${image}" >&2
+    exit 1
+  fi
+  echo "OK: default user, artifact hygiene, imports, contracts, defaults, tzdata, and CA roots verified"
+}
+
+# Boot the image, verify /healthz, PID 1 uvicorn, GET / runtime-config stamping,
+# and clean SIGTERM shutdown (exit code 0).
+# Globals:
+#   CONTAINER_ID, GKE_SECURITY_FLAGS, PROBE_SCRIPT, READY_TIMEOUT_SECS,
+#   PROBE_TIMEOUT_SECS, POLL_INTERVAL_SECS, STOP_TIMEOUT_SECS
+# Arguments:
+#   $1: scenario label
+#   $2: expected listening port
+#   $3: image tag or ID
+#   $4...: extra `docker run` flags (e.g. `-e PORT=8080`)
+verify_boot() {
+  local scenario="$1"
+  local port="$2"
+  local image="$3"
+  shift 3
+
+  CONTAINER_ID="$(docker run -d "${GKE_SECURITY_FLAGS[@]}" "$@" "${image}")"
+
+  local running
+  running="$(docker inspect --format '{{.State.Running}}' "${CONTAINER_ID}")"
+  if [[ "${running}" != "true" ]]; then
+    fail_container "${scenario}" "${port}" "container exited immediately on startup"
+  fi
+
+  if ! docker exec -i "${CONTAINER_ID}" python - server "${port}" \
+    --ready-timeout="${READY_TIMEOUT_SECS}" \
+    --probe-timeout="${PROBE_TIMEOUT_SECS}" \
+    --poll-interval="${POLL_INTERVAL_SECS}" < "${PROBE_SCRIPT}"; then
+    fail_container "${scenario}" "${port}" "server probe failed"
+  fi
+
+  docker stop --time="${STOP_TIMEOUT_SECS}" "${CONTAINER_ID}" >/dev/null
+  local exit_code
+  exit_code="$(docker inspect --format '{{.State.ExitCode}}' "${CONTAINER_ID}")"
+  if [[ "${exit_code}" != "0" ]]; then
+    fail_container "${scenario}" "${port}" "expected exit code 0 on SIGTERM, got ${exit_code}"
+  fi
+
+  docker rm -f "${CONTAINER_ID}" >/dev/null
+  CONTAINER_ID=""
+  echo "OK: [${scenario}] port ${port} healthy, PID 1 uvicorn, GET / stamped, SIGTERM exit 0"
+}
+
+main() {
+  local -a positional=()
+  local parse_options=true
+  local arg
+  for arg in "$@"; do
+    if [[ "${parse_options}" == "true" ]]; then
+      case "${arg}" in
+        -h|--help)
+          usage
+          exit 0
+          ;;
+        --)
+          parse_options=false
+          continue
+          ;;
+        -*)
+          echo "Error: unknown option '${arg}'" >&2
+          usage >&2
+          exit 2
+          ;;
+      esac
+    fi
+    positional+=("${arg}")
+  done
+
+  if [[ "${#positional[@]}" -ne 1 || -z "${positional[0]}" ]]; then
+    echo "Error: expected exactly one <image> argument" >&2
+    usage >&2
+    exit 2
+  fi
+
+  if [[ ! -r "${PROBE_SCRIPT}" ]]; then
+    echo "FATAL: missing probe script at ${PROBE_SCRIPT}" >&2
+    exit 1
+  fi
+
+  local image="${positional[0]}"
+  check_architecture "${image}"
+  check_image_contents "${image}"
+  # GKE ingress shape (PORT set, HOME=/tmp).
+  verify_boot "gke-ingress" "${GKE_INGRESS_PORT}" "${image}" \
+    -e HOME=/tmp -e "PORT=${GKE_INGRESS_PORT}"
+  # Sidecar / Cloud Run fallback shape (PORT empty -> AGENT_PORT, default HOME).
+  verify_boot "sidecar-fallback" "${SIDECAR_FALLBACK_PORT}" "${image}" \
+    -e PORT= -e "AGENT_PORT=${SIDECAR_FALLBACK_PORT}"
+  echo "SMOKE: PASS"
+}
+
+main "$@"

@@ -282,7 +282,7 @@ narratives/
 ├── AGENTS.md                  Coding conventions and commands for contributors
 ├── FRONTEND.md                Tailwind v4, theme tokens, and React conventions
 ├── deploy.sh                  Deployment CLI for Google Cloud Run and Terraform
-├── Dockerfile                 Multi-stage container build (React UI + FastAPI)
+├── Dockerfile                 Multi-stage build (UI + Python deps + Alpine)
 ├── .env.local.example         Template for local development environment vars
 ├── docs/
 │   ├── development.md         Local development, testing, and repo layout
@@ -297,6 +297,8 @@ narratives/
 ├── defaults/                  Default branding, agent config, and prompts
 ├── schemas/                   JSON Schemas and example configuration files
 ├── scripts/
+│   ├── smoke_container.sh     Pre-deploy in-container runtime smoke test
+│   ├── smoke_probe.py         In-container Python probes run by smoke_container.sh
 │   └── stage_static.mjs       Copies ui/dist/ and defaults/ into agent/
 ├── agent/                     Python 3.14 FastAPI backend (managed with uv)
 │   ├── pyproject.toml         Dependencies and ruff, mypy, and pytest config
