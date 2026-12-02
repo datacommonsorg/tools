@@ -20,9 +20,9 @@ Verifies that:
 2. FastAPI's generated API documentation routes are absent.
 3. Every GET route also answers HEAD, and a trailing slash returns 404 rather
    than a redirect.
-4. Startup initializes the transcript signing key and bootstraps the config
-   before the first request, and fails fast on Kubernetes when
-   `TRANSCRIPT_HMAC_SECRET` is unset.
+4. Startup initializes the transcript signing key and token budgets and
+   bootstraps the config before the first request, and fails fast on Kubernetes
+   when `TRANSCRIPT_HMAC_SECRET` is unset.
 5. The lifespan writes buffered telemetry at shutdown.
 6. Every response, including a 404, a CORS preflight, and the streamed chat
    response, carries the security headers, with or without `BASE_PATH`, and
@@ -198,11 +198,12 @@ def test_a_trailing_slash_returns_404(path: str) -> None:
 def test_startup_bootstraps_the_config_before_serving_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Test: Startup config and signing-key bootstrap in the application
-    #   lifespan.
-    # Situation: `bootstrap_config_from_url` and `init_signing_key` are stubbed
-    #   to record calls, and the application starts and serves a request.
-    # Expectation: Both run once at startup and are not called again on
+    # Test: Startup config, signing-key, and token-budget bootstrap in the
+    #   application lifespan.
+    # Situation: `bootstrap_config_from_url`, `init_signing_key`, and
+    #   `init_token_budgets` are stubbed to record calls, and the application
+    #   starts and serves a request.
+    # Expectation: All three run once at startup and are not called again on
     #   subsequent requests.
     calls: list[str] = []
     monkeypatch.setattr(
@@ -215,11 +216,16 @@ def test_startup_bootstraps_the_config_before_serving_requests(
         "init_signing_key",
         lambda: calls.append("signing_key"),
     )
+    monkeypatch.setattr(
+        server_app,
+        "init_token_budgets",
+        lambda: calls.append("token_budgets"),
+    )
 
     with TestClient(create_app()) as client:
-        assert calls == ["signing_key", "config"]
+        assert calls == ["signing_key", "token_budgets", "config"]
         assert client.get("/healthz").status_code == 200
-        assert calls == ["signing_key", "config"]
+        assert calls == ["signing_key", "token_budgets", "config"]
 
 
 def test_startup_fails_on_kubernetes_without_a_signing_secret(

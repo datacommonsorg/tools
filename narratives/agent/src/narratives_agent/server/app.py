@@ -33,6 +33,7 @@ from narratives_agent.mcp import client as mcp_client
 from narratives_agent.server.routes import chat, spa, system
 from narratives_agent.server.security_headers import SecurityHeadersMiddleware
 from narratives_agent.settings import get_settings
+from narratives_agent.token_budget import init_token_budgets
 from narratives_agent.workflows.transcript import init_signing_key
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None]:
     init_signing_key()
     init_dc_api_key()
     model_armor.init_model_armor()
+    init_token_budgets()
     telemetry.configure_telemetry()
     bootstrap_config_from_url()
     async with AsyncExitStack() as stack:
