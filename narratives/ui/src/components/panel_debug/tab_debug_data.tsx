@@ -160,13 +160,15 @@ const CachedTableCard = ({ table }: { table: ServerDebugTable }) => {
           {showProvider && <span> · {table.source?.provider}</span>}
         </div>
         {table.source?.url ? (
-          <Link
-            href={table.source.url}
-            title={table.source.url}
-            className="min-h-11 inline-flex items-center max-w-full text-body-medium text-theme-primary truncate"
-          >
-            {table.source.url}
-          </Link>
+          <div className="min-w-0 max-w-full truncate">
+            <Link
+              href={table.source.url}
+              title={table.source.url}
+              className="min-h-11 inline-flex items-center max-w-full text-body-medium text-theme-primary truncate"
+            >
+              {table.source.url}
+            </Link>
+          </div>
         ) : null}
       </div>
     </li>

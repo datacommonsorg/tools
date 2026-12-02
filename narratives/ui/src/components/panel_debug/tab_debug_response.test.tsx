@@ -135,7 +135,8 @@ describe('ResponseTab', () => {
     // Test: Citation links and XSS URL sanitization via Link component.
     // Situation: A citation list containing a safe HTTPS URL and an unsafe javascript: URL.
     // Expectation: The safe URL renders an anchor tag, while the unsafe javascript:
-    //              URL renders an unstyled inert span without a class attribute.
+    //              URL renders an unstyled inert span without a class attribute
+    //              inside a wrapping container with break-all overflow handling.
     render(
       <ResponseTab
         outcome={{ kind: 'done', reason: null, truncated: false }}
@@ -169,6 +170,9 @@ describe('ResponseTab', () => {
     const unsafeSpan = screen.getByText('javascript:alert(1)');
     expect(unsafeSpan.tagName).toBe('SPAN');
     expect(unsafeSpan.getAttribute('class')).toBeNull();
+    expect(unsafeSpan.parentElement?.classList.contains('break-all')).toBe(
+      true,
+    );
   });
 
   it('renders follow-up suggestions in a list', () => {
