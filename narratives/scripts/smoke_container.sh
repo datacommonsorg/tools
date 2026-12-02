@@ -48,16 +48,26 @@ readonly SEC_FLAGS=(
 docker run --rm "${SEC_FLAGS[@]}" -e HOME=/tmp "$IMG" python -c '
 import shutil
 import ssl
+import typing
 import zoneinfo
 from pathlib import Path
 
 from narratives_agent.server.app import app
-from narratives_agent.workflows.prompt_contracts import load_prompt_contract
+from narratives_agent.workflows.prompt_contracts import (
+    ContractAddendumName,
+    ContractName,
+    load_prompt_contract,
+)
 
 assert shutil.which("uv") is None, "uv should not ship in runtime image"
 for path in ("/app/src", "/app/pyproject.toml", "/app/uv.lock"):
     assert not Path(path).exists(), f"unexpected build file: {path}"
-for name in ("discovery", "synthesis", "synthesis_title", "synthesis_no_title"):
+contract_names = (
+    *typing.get_args(ContractName.__value__),
+    *typing.get_args(ContractAddendumName.__value__),
+)
+assert contract_names, "no prompt contracts discovered"
+for name in contract_names:
     assert load_prompt_contract(name), f"empty contract: {name}"
 assert zoneinfo.ZoneInfo("America/Los_Angeles")
 assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
@@ -72,8 +82,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Boot the server, confirm uvicorn is PID 1 and /healthz returns 200,
-# then verify SIGTERM exits cleanly with code 0.
+# Boot the server, confirm uvicorn is PID 1, /healthz returns 200, and GET /
+# serves the stamped SPA shell, then verify SIGTERM exits cleanly with code 0.
 smoke_boot() {
   local port="$1"
   shift
@@ -101,6 +111,23 @@ with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
 
   if [[ "$ready" -ne 1 ]]; then
     echo "FATAL: container failed /healthz on port $port" >&2
+    docker logs "$CID" >&2 || true
+    exit 1
+  fi
+
+  if ! docker exec "$CID" python -c '
+import sys
+import urllib.request
+
+port = sys.argv[1]
+with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as r:
+    assert r.status == 200, r.status
+    body = r.read()
+assert b"<script id=\"runtime-config\" type=\"application/json\">{" in body, (
+    "missing stamped runtime-config script in GET / response"
+)
+' "$port"; then
+    echo "FATAL: container failed GET / check on port $port" >&2
     docker logs "$CID" >&2 || true
     exit 1
   fi
