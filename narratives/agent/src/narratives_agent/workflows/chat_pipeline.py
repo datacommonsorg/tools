@@ -1111,8 +1111,10 @@ async def run_turn(
 
     Ends the turn at once with reason `chat_disabled` and the configured
     unavailable message when chat is disabled, or with reason
-    `daily_token_budget_exhausted` and the same unavailable message when this
-    instance's daily Gemini token budget has been exhausted. Otherwise runs
+    `daily_token_budget_exhausted` or `hourly_token_budget_exhausted`
+    (checked daily before hourly) and the same unavailable message when either
+    of this instance's rolling Gemini token budgets has been exhausted.
+    Otherwise runs
     classification first: refuses adversarial or off-domain queries, streams
     and signs a clarification question when disambiguation is required, or
     admits the query into the discovery loop, synthesis, and turn signing. A
@@ -1159,9 +1161,10 @@ async def run_turn(
     canceled = False
     is_pre_turn_refusal = False
     try:
-        # Chat availability and daily token budget are checked before the
-        # configuration is required, so `ENABLE_CHAT=false` or an exhausted
-        # budget ends the turn even when no configuration is loaded.
+        # Chat availability and daily/hourly token budgets (checked daily
+        # before hourly) are evaluated before the configuration is required, so
+        # `ENABLE_CHAT=false` or an exhausted budget ends the turn even when no
+        # configuration is loaded.
         chat = get_chat_config()
         pre_turn_reason = (
             ErrorType.CHAT_DISABLED

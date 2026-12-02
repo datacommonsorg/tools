@@ -11,12 +11,14 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""In-memory per-instance rolling Gemini token budget.
+"""In-memory per-instance rolling Gemini token budgets.
 
-Tracks Gemini tokens consumed by one agent process over a monotonic rolling
-window backed by a fixed-size ring buffer of time slots, expiring old slots as
-time advances. Emits `warning` (80%) and `exhausted` (100%) structured
-telemetry events with independent per-window cooldowns.
+Tracks Gemini tokens consumed by one agent process over optional daily
+(24-hour) and hourly (1-hour) monotonic rolling windows backed by fixed-size
+ring buffers of 1-minute time slots, expiring old slots as time advances.
+Shares a single `time.monotonic()` read across both windows per check and write
+(checking daily before hourly) and emits `warning` (80%) and `exhausted` (100%)
+structured telemetry events with independent per-window cooldowns.
 """
 
 import logging
@@ -24,9 +26,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import ClassVar
 
 from narratives_agent.settings import (
     DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     get_settings,
 )
 from narratives_agent.telemetry import (
@@ -45,9 +49,13 @@ _PERCENT_BASE = 100
 _WINDOW_SLOT_SECONDS = 60
 _DAILY_WINDOW_SLOT_COUNT = 1440
 _DAILY_WINDOW_SECONDS = _DAILY_WINDOW_SLOT_COUNT * _WINDOW_SLOT_SECONDS
+_HOURLY_WINDOW_SLOT_COUNT = 60
+_HOURLY_WINDOW_SECONDS = _HOURLY_WINDOW_SLOT_COUNT * _WINDOW_SLOT_SECONDS
 
 DAILY_TOKEN_BUDGET_EVENT = "daily_token_budget"
 DAILY_TOKEN_BUDGET_SCHEMA_VERSION = 2
+HOURLY_TOKEN_BUDGET_EVENT = "hourly_token_budget"
+HOURLY_TOKEN_BUDGET_SCHEMA_VERSION = 1
 
 type MonotonicClock = Callable[[], float]
 # Called as (state, used_tokens, limit_tokens) when a threshold emits.
@@ -62,7 +70,39 @@ class BudgetEventState(StrEnum):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DailyTokenBudgetRecord(StructuredRecord):
+class _TokenBudgetRecord(StructuredRecord):
+    """Shared fields, severity, and message derivation for budget records.
+
+    Subclasses set `_label`, `event`, and `schema_version` while inheriting the
+    `StructuredRecord` field declaration order (`severity`, `message`, `event`,
+    `schema_version`, `state`, `used_tokens`, `limit_tokens`, `window_seconds`).
+    """
+
+    _label: ClassVar[str]
+
+    severity: Severity = field(init=False)
+    message: str = field(init=False)
+    event: str = field(init=False)
+    schema_version: int = field(init=False)
+    state: BudgetEventState
+    used_tokens: int
+    limit_tokens: int
+    window_seconds: int
+
+    def __post_init__(self) -> None:
+        """Sets `severity` and `message` from `state`."""
+        is_exhausted = self.state == BudgetEventState.EXHAUSTED
+        # A frozen dataclass rejects a plain assignment.
+        object.__setattr__(
+            self, "severity", "ERROR" if is_exhausted else "WARNING"
+        )
+        object.__setattr__(
+            self, "message", f"{self._label} token budget {self.state}"
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DailyTokenBudgetRecord(_TokenBudgetRecord):
     """Holds the `daily_token_budget` record for a budget threshold event.
 
     A caller cannot pass `severity` or `message`, because the record derives
@@ -77,25 +117,33 @@ class DailyTokenBudgetRecord(StructuredRecord):
             (`86400`).
     """
 
-    severity: Severity = field(init=False)
-    message: str = field(init=False)
+    _label: ClassVar[str] = "daily"
     event: str = field(default=DAILY_TOKEN_BUDGET_EVENT, init=False)
     schema_version: int = field(
         default=DAILY_TOKEN_BUDGET_SCHEMA_VERSION, init=False
     )
-    state: BudgetEventState
-    used_tokens: int
-    limit_tokens: int
-    window_seconds: int
 
-    def __post_init__(self) -> None:
-        """Sets `severity` and `message` from `state`."""
-        is_exhausted = self.state == BudgetEventState.EXHAUSTED
-        # A frozen dataclass rejects a plain assignment.
-        object.__setattr__(
-            self, "severity", "ERROR" if is_exhausted else "WARNING"
-        )
-        object.__setattr__(self, "message", f"daily token budget {self.state}")
+
+@dataclass(frozen=True, kw_only=True)
+class HourlyTokenBudgetRecord(_TokenBudgetRecord):
+    """Holds the `hourly_token_budget` record for a budget threshold event.
+
+    A caller cannot pass `severity` or `message`, because the record derives
+    both from `state`.
+
+    Attributes:
+        state: Threshold state reached (`warning` or `exhausted`).
+        used_tokens: Cumulative Gemini tokens recorded by this instance in the
+            active rolling window.
+        limit_tokens: Configured per-instance hourly token cap.
+        window_seconds: Configured rolling window duration in seconds (`3600`).
+    """
+
+    _label: ClassVar[str] = "hourly"
+    event: str = field(default=HOURLY_TOKEN_BUDGET_EVENT, init=False)
+    schema_version: int = field(
+        default=HOURLY_TOKEN_BUDGET_SCHEMA_VERSION, init=False
+    )
 
 
 class RollingTokenBudget:
@@ -126,6 +174,7 @@ class RollingTokenBudget:
         slot_count: int,
         slot_seconds: int,
         clock: MonotonicClock = time.monotonic,
+        now: float | None = None,
         on_threshold: ThresholdCallback | None = None,
     ) -> None:
         """Initializes an empty rolling token budget.
@@ -135,6 +184,8 @@ class RollingTokenBudget:
             slot_count: Number of slots in the ring buffer.
             slot_seconds: Width of each slot in seconds.
             clock: Zero-argument monotonic clock returning seconds as `float`.
+            now: Optional initial monotonic timestamp in seconds. When `None`,
+                reads from `clock`.
             on_threshold: Optional callback invoked as
                 `(state, used_tokens, limit_tokens)` when usage is at or above
                 a threshold outside its cooldown window. Must not raise.
@@ -156,7 +207,7 @@ class RollingTokenBudget:
         self._on_threshold = on_threshold
         self._slots: list[int] = [0] * slot_count
         self._used_tokens = 0
-        self._last_slot = int(clock() // slot_seconds)
+        self._last_slot = int((clock() if now is None else now) // slot_seconds)
         self._last_warning_slot: int | None = None
         self._last_exhausted_slot: int | None = None
 
@@ -218,15 +269,19 @@ class RollingTokenBudget:
                 self._limit_tokens,
             )
 
-    def is_exhausted(self) -> bool:
+    def is_exhausted(self, *, now: float | None = None) -> bool:
         """Returns whether the active rolling window has reached its cap.
 
         Advances the ring buffer without invoking `on_threshold`.
+
+        Args:
+            now: Optional monotonic timestamp in seconds. When `None`, reads
+                from the instance's `clock`.
         """
-        self._advance(self._clock())
+        self._advance(self._clock() if now is None else now)
         return self._used_tokens >= self._limit_tokens
 
-    def record(self, tokens: int) -> None:
+    def record(self, tokens: int, *, now: float | None = None) -> None:
         """Adds `tokens` spent by one turn and emits debounced threshold events.
 
         Non-positive values are ignored. When cumulative window usage is at or
@@ -239,10 +294,12 @@ class RollingTokenBudget:
 
         Args:
             tokens: Total Gemini tokens consumed by the turn.
+            now: Optional monotonic timestamp in seconds. When `None`, reads
+                from the instance's `clock`.
         """
         if tokens <= 0:
             return
-        current_slot = self._advance(self._clock())
+        current_slot = self._advance(self._clock() if now is None else now)
         self._slots[current_slot % self._slot_count] += tokens
         self._used_tokens += tokens
         self._emit_thresholds(current_slot)
@@ -262,94 +319,195 @@ def _emit_daily_threshold(
     )
 
 
+def _emit_hourly_threshold(
+    state: BudgetEventState, used_tokens: int, limit_tokens: int
+) -> None:
+    """Writes a structured `hourly_token_budget` threshold record."""
+    write_structured_record(
+        HourlyTokenBudgetRecord(
+            state=state,
+            used_tokens=used_tokens,
+            limit_tokens=limit_tokens,
+            window_seconds=_HOURLY_WINDOW_SECONDS,
+        )
+    )
+
+
 @dataclass
 class _BudgetState:
-    """Holds the process-wide daily token budget instance."""
+    """Holds the process-wide daily and hourly token budget snapshot."""
 
-    budget: RollingTokenBudget | None = None
+    initialized: bool = False
+    daily: RollingTokenBudget | None = None
+    hourly: RollingTokenBudget | None = None
 
 
 _STATE = _BudgetState()
 
 
-def _get_daily_token_budget() -> RollingTokenBudget | None:
-    """Returns the configured per-instance daily token budget, or `None`.
+def _get_token_budgets() -> tuple[
+    RollingTokenBudget | None, RollingTokenBudget | None, float | None
+]:
+    """Returns cached `(daily, hourly, init_now)` per-instance token budgets.
 
-    Reads `DAILY_TOKEN_BUDGET_PER_INSTANCE` via `get_settings()` and caches one
-    `RollingTokenBudget` instance for the lifetime of the process (cleared by
-    `reset_token_budgets()`).
+    Snapshots `DAILY_TOKEN_BUDGET_PER_INSTANCE` and
+    `HOURLY_TOKEN_BUDGET_PER_INSTANCE` once via `get_settings()` (until
+    `reset_token_budgets()`), using a single `time.monotonic()` read across
+    both windows when at least one cap is set so both start on the same slot.
+    Returns that timestamp as `init_now` on the initializing call (and `None`
+    otherwise, or when both caps are unset, avoiding any clock read).
     """
-    limit = get_settings().daily_token_budget_per_instance
-    if limit is None:
-        return None
-    if _STATE.budget is None:
-        _STATE.budget = RollingTokenBudget(
-            limit,
-            slot_count=_DAILY_WINDOW_SLOT_COUNT,
-            slot_seconds=_WINDOW_SLOT_SECONDS,
-            clock=time.monotonic,
-            on_threshold=_emit_daily_threshold,
-        )
-    return _STATE.budget
+    if _STATE.initialized:
+        return _STATE.daily, _STATE.hourly, None
+
+    settings = get_settings()
+    daily_limit = settings.daily_token_budget_per_instance
+    hourly_limit = settings.hourly_token_budget_per_instance
+    init_now: float | None = None
+    if daily_limit is not None or hourly_limit is not None:
+        init_now = time.monotonic()
+        if daily_limit is not None:
+            _STATE.daily = RollingTokenBudget(
+                daily_limit,
+                slot_count=_DAILY_WINDOW_SLOT_COUNT,
+                slot_seconds=_WINDOW_SLOT_SECONDS,
+                # Resolve at call time rather than `__init__`'s import-time
+                # default so runtime `monkeypatch` on `time.monotonic` applies.
+                clock=time.monotonic,
+                now=init_now,
+                on_threshold=_emit_daily_threshold,
+            )
+        if hourly_limit is not None:
+            _STATE.hourly = RollingTokenBudget(
+                hourly_limit,
+                slot_count=_HOURLY_WINDOW_SLOT_COUNT,
+                slot_seconds=_WINDOW_SLOT_SECONDS,
+                # Resolve at call time rather than `__init__`'s import-time
+                # default so runtime `monkeypatch` on `time.monotonic` applies.
+                clock=time.monotonic,
+                now=init_now,
+                on_threshold=_emit_hourly_threshold,
+            )
+
+    _STATE.initialized = True
+    return _STATE.daily, _STATE.hourly, init_now
 
 
 def init_token_budgets() -> None:
-    """Initializes configured token budgets and logs their status at startup."""
-    budget = _get_daily_token_budget()
-    if budget is None:
+    """Initializes configured token budgets and logs their status at startup.
+
+    Emits a non-fatal `WARNING` when both caps are configured and the hourly
+    cap is greater than or equal to the daily cap.
+    """
+    daily, hourly, _ = _get_token_budgets()
+    if daily is None and hourly is None:
         logger.info(
-            "%s is unset or blank; per-instance token-budget enforcement is "
-            "disabled.",
+            "%s and %s are unset or blank; per-instance token-budget "
+            "enforcement is disabled.",
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+        )
+        return
+    if daily is not None and hourly is not None:
+        logger.info(
+            "Per-instance Gemini token budgets enabled: %d tokens per rolling "
+            "24-hour window (%s); %d tokens per rolling 1-hour window (%s).",
+            daily.limit_tokens,
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            hourly.limit_tokens,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+        )
+        if hourly.limit_tokens >= daily.limit_tokens:
+            logger.warning(
+                "%s (%d) is greater than or equal to %s (%d); the hourly cap "
+                "is shadowed by the daily cap for pre-turn refusal (hourly "
+                "threshold telemetry still emits).",
+                HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+                hourly.limit_tokens,
+                DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+                daily.limit_tokens,
+            )
+        return
+    if daily is not None:
+        logger.info(
+            "Per-instance daily Gemini token budget enabled: %d tokens per "
+            "rolling 24-hour window (%s).",
+            daily.limit_tokens,
             DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
         )
         return
-    logger.info(
-        "Per-instance daily Gemini token budget enabled: %d tokens per "
-        "rolling 24-hour window (%s).",
-        budget.limit_tokens,
-        DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
-    )
+    if hourly is not None:
+        logger.info(
+            "Per-instance hourly Gemini token budget enabled: %d tokens per "
+            "rolling 1-hour window (%s).",
+            hourly.limit_tokens,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+        )
 
 
 def get_exhausted_budget_reason() -> ErrorType | None:
     """Returns the error reason for an exhausted token budget, or `None`.
 
+    Reads `time.monotonic()` once when at least one budget is configured so
+    both windows evaluate at the same instant and hourly usage never exceeds
+    daily usage.
+
     Returns:
         `ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED` when the daily token cap is
-        reached, or `None` when token-budget enforcement is disabled or usage
-        is below the cap.
+        reached (checked before hourly),
+        `ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED` when only the hourly token
+        cap is reached, or `None` when token-budget enforcement is disabled or
+        usage is below all configured caps.
     """
-    budget = _get_daily_token_budget()
-    if budget is not None and budget.is_exhausted():
+    daily, hourly, init_now = _get_token_budgets()
+    if daily is None and hourly is None:
+        return None
+    now = time.monotonic() if init_now is None else init_now
+    if daily is not None and daily.is_exhausted(now=now):
         return ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    if hourly is not None and hourly.is_exhausted(now=now):
+        return ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
     return None
 
 
 def record_token_usage(tokens: int) -> None:
-    """Records `tokens` spent by one turn against the active token budget.
+    """Records `tokens` spent by one turn against all active token budgets.
 
-    Does nothing when no token budget is configured. Non-positive values are
-    ignored by the underlying budget.
+    Does nothing when `tokens <= 0` or when no token budget is configured.
+    Reads `time.monotonic()` once so daily and hourly windows record into
+    aligned slots at the same instant.
 
     Args:
         tokens: Total Gemini tokens consumed by the turn.
     """
-    budget = _get_daily_token_budget()
-    if budget is not None:
-        budget.record(tokens)
+    if tokens <= 0:
+        return
+    daily, hourly, init_now = _get_token_budgets()
+    if daily is None and hourly is None:
+        return
+    now = time.monotonic() if init_now is None else init_now
+    if daily is not None:
+        daily.record(tokens, now=now)
+    if hourly is not None:
+        hourly.record(tokens, now=now)
 
 
 def reset_token_budgets() -> None:
     """Clears cached token budgets (for testing)."""
-    _STATE.budget = None
+    _STATE.initialized = False
+    _STATE.daily = None
+    _STATE.hourly = None
 
 
 __all__ = [
     "DAILY_TOKEN_BUDGET_EVENT",
     "DAILY_TOKEN_BUDGET_SCHEMA_VERSION",
+    "HOURLY_TOKEN_BUDGET_EVENT",
+    "HOURLY_TOKEN_BUDGET_SCHEMA_VERSION",
     "WARNING_THRESHOLD_PERCENT",
     "BudgetEventState",
     "DailyTokenBudgetRecord",
+    "HourlyTokenBudgetRecord",
     "MonotonicClock",
     "RollingTokenBudget",
     "ThresholdCallback",
