@@ -146,7 +146,8 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 - `Dockerfile` — multi-stage container build (React UI builder + Python
   dependency builder + Alpine Python runtime).
 - `scripts/` — local non-container staging of `ui/dist/` into `agent/static/`
-  and `defaults/` into `agent/defaults/` (`stage_static.mjs`).
+  and `defaults/` into `agent/defaults/` (`stage_static.mjs`), and the
+  in-container runtime smoke test (`smoke_container.sh`).
 - `.env.local.example` — template for local `.env.local` development settings.
 - `deploy/`, `cloudbuild/` — Terraform modules, `deploy.sh` and its modes
   (`deploy/modes/`), `deploy/smoke.sh`, and Cloud Build pipelines.

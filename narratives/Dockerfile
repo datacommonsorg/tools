@@ -12,9 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Multi-stage build for the Narratives application image: compiling the React
-# SPA in Stage 1, installing Python dependencies in Stage 2, and packaging only
-# the runtime artifacts onto an Alpine base in Stage 3.
+# Multi-stage build: React SPA (ui-builder), Python deps (agent-builder),
+# Alpine runtime (runtime).
 #
 # Build from the `narratives/` directory:
 #   docker buildx build --platform linux/amd64 .
@@ -37,15 +36,12 @@ RUN pnpm install --frozen-lockfile
 COPY ui/ ./ui/
 RUN pnpm -C ui build
 
-# Shared Alpine Python base for both the dependency builder and runtime stages
-# so the virtualenv ABI and interpreter version cannot drift. Force linux/amd64
-# — Cloud Run rejects arm64 silently with a "failed to find supported
-# architecture" startup error.
+# Shared base keeps the builder and runtime Python ABI aligned.
+# linux/amd64 is required because Cloud Run rejects arm64 silently.
 # hadolint ignore=DL3029
 FROM --platform=linux/amd64 python:3.14.10-alpine3.24 AS python-base
 
-# Install Python dependencies in a dedicated builder stage so `uv` does not
-# ship in the runtime image.
+# Separate builder stage so `uv` and build inputs stay out of the runtime image.
 FROM python-base AS agent-builder
 
 # uv resolves and installs from uv.lock, so the image gets exactly the versions
@@ -59,10 +55,8 @@ ENV UV_LINK_MODE=copy \
 
 WORKDIR /app
 
-# Dependencies first, without the project itself, so editing application code
-# does not invalidate this layer. `--no-build` fails fast if a future
-# dependency update lacks a prebuilt musllinux wheel (this stage carries no C
-# or Rust toolchain).
+# Install dependencies before app source for layer caching; `--no-build` fails
+# fast if a dependency lacks a prebuilt musllinux wheel (no compiler in image).
 COPY agent/pyproject.toml agent/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --no-build
 
@@ -81,25 +75,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Upgrade Alpine-managed packages on uncached builds (such as Cloud Build) to
-# pick up security fixes released after the base snapshot (for example,
-# libssl3 and zlib). Bundled C libraries in CPython or wheels (such as
-# libexpat, cryptography's OpenSSL, and grpcio's BoringSSL) are updated via
-# base image and uv.lock bumps instead.
-# System deps: tzdata is needed for ZoneInfo on minimal images, and
-# ca-certificates for HTTPS. Package versions are left unpinned because Alpine
-# repositories drop superseded revisions across security updates.
+# Upgrade OS packages for post-snapshot security fixes; install tzdata
+# (ZoneInfo) and ca-certificates (HTTPS). Unpinned because Alpine drops old
+# revisions after security updates.
 # hadolint ignore=DL3018
 RUN apk upgrade --no-cache \
     && apk add --no-cache tzdata ca-certificates
 
-# Run the application as a non-root user while keeping `/app` owned by root.
-# UID/GID 10001 matches the GKE Helm deployment's containerSecurityContext.
+# Non-root user; UID/GID 10001 matches GKE's containerSecurityContext.
 RUN addgroup -g 10001 appuser \
     && adduser -D -u 10001 -G appuser -s /sbin/nologin appuser
 
-# Copy the pre-built virtualenv from Stage 2, the compiled SPA from Stage 1
-# (`static/`), and fallback configuration (`defaults/`).
 COPY --from=agent-builder /app/.venv ./.venv
 COPY --from=ui-builder /build/ui/dist ./static/
 COPY defaults/ ./defaults/
