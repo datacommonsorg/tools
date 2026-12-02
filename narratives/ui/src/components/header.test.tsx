@@ -143,16 +143,18 @@ describe('Header', () => {
 
   it.each([
     ['javascript:', 'javascript:alert(1)'],
+    ['active-route javascript:', 'javascript:void(0)#/agent'],
     ['data:', 'data:text/html,x'],
     ['vbscript:', 'vbscript:msgbox(1)'],
     ['relative', 'relative/path'],
   ])('renders a %s navigation href as an unstyled fallback span', (_, href) => {
     // Test: Header navigation entry with an unsafe href.
     // Situation: The instance configuration is stubbed so that a navigation
-    //            entry carries a script, data, or relative URL, which
-    //            `getInstanceConfig` would otherwise discard.
+    //            entry carries a script, active-route script, data, or relative
+    //            URL, which `getInstanceConfig` would otherwise discard.
     // Expectation: The entry renders its label on an unstyled fallback span
-    //              with no link role and no class attribute.
+    //              without a link role or class attribute, inside a relative
+    //              wrapper that contains any active-tab indicator.
     vi.spyOn(instanceConfig, 'getInstanceConfig').mockReturnValue({
       ...DEFAULT_INSTANCE_CONFIG,
       navigation: [{ label: 'Evil', href }],
@@ -163,6 +165,8 @@ describe('Header', () => {
     const fallback = within(nav).getByText('Evil');
     expect(fallback.tagName).toBe('SPAN');
     expect(fallback.getAttribute('class')).toBeNull();
+    expect(fallback.parentElement?.classList.contains('relative')).toBe(true);
+    expect(fallback.parentElement?.classList.contains('shrink-0')).toBe(true);
   });
 
   it.each([

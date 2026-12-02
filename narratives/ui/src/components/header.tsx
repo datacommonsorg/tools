@@ -29,14 +29,6 @@ import { getRuntimeConfig } from '@/src/config/runtime_config';
 import { useChatSession } from '@/src/hooks/chat_session_context';
 import { useHashRoute } from '@/src/hooks/use_hash_route';
 
-/** Returns the state classes for a header navigation tab. */
-function getNavTabStateClass(isActive: boolean): string {
-  if (isActive) {
-    return 'font-medium text-nav-active';
-  }
-  return 'hover:text-on-surface';
-}
-
 /** Renders the instance logo, wordmark, and primary navigation links. */
 export function Header() {
   const [route] = useHashRoute();
@@ -104,22 +96,27 @@ export function Header() {
           {navItems.map((item) => {
             const isActive = item.id === activeId;
             // Use the href as the React key because multiple external links
-            // share the same empty derived route ID.
+            // share the same empty derived route ID. Keep `relative shrink-0`
+            // on the wrapper so the active indicator stays scoped to the tab
+            // even if Link renders its unstyled fallback span.
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                target="_self"
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative py-1 shrink-0 transition-colors ${getNavTabStateClass(
-                  isActive,
-                )}`}
-              >
-                {item.label}
-                {isActive && (
-                  <span className="absolute top-0 left-0 w-full h-0.5 rounded-b-sm bg-nav-active" />
-                )}
-              </Link>
+              <span key={item.href} className="relative shrink-0">
+                <Link
+                  href={item.href}
+                  target="_self"
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`block py-1 transition-colors ${
+                    isActive
+                      ? 'font-medium text-nav-active'
+                      : 'hover:text-on-surface'
+                  }`}
+                >
+                  {item.label}
+                  {isActive && (
+                    <span className="absolute top-0 left-0 w-full h-0.5 rounded-b-sm bg-nav-active" />
+                  )}
+                </Link>
+              </span>
             );
           })}
         </nav>

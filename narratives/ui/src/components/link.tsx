@@ -90,7 +90,8 @@ export interface LinkProps
  * external `http(s)` URLs), or an inert `<span>` when `href` is unsafe or
  * malformed. Applies `className` only when `href` renders an `<a>` (preserving
  * only `id` and `title` on the fallback `<span>`), so link styling does not
- * appear on plain fallback text.
+ * appear on plain fallback text. Place layout or overflow classes that must also
+ * apply to the fallback on a parent or child wrapper.
  */
 export const Link = ({
   href,

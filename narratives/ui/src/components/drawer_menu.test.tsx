@@ -96,8 +96,8 @@ describe('MenuDrawer', () => {
     // Situation: The theme document declares two navigation tabs and the current
     //            hash route is empty (which maps to the `agent` route).
     // Expectation: The "Sections" navigation landmark renders both interactive
-    //              links in order with pointer and hover styling, and only the
-    //              active route link has `aria-current="page"`.
+    //              links in order with hover styling, and only the active route
+    //              link has `aria-current="page"`.
     writeSlot({
       navigation: [
         { label: 'Explore', href: '#/agent' },
@@ -114,8 +114,8 @@ describe('MenuDrawer', () => {
     expect(links[0].getAttribute('aria-current')).toBe('page');
     expect(links[1].getAttribute('aria-current')).toBeNull();
     for (const link of links) {
-      expect(link.classList.contains('cursor-pointer')).toBe(true);
       expect(link.classList.contains('hover:bg-surface-soft')).toBe(true);
+      expect(link.classList.contains('transition-colors')).toBe(true);
     }
   });
 
@@ -160,7 +160,8 @@ describe('MenuDrawer', () => {
     //            entry carries a script, data, or relative URL, which
     //            `getInstanceConfig` would otherwise discard.
     // Expectation: The entry renders its label inside an unstyled fallback span
-    //              with no link role and no class attribute.
+    //              without a link role or class attribute, while its inner
+    //              wrapper preserves row flex layout and padding.
     vi.spyOn(instanceConfig, 'getInstanceConfig').mockReturnValue({
       ...DEFAULT_INSTANCE_CONFIG,
       navigation: [{ label: 'Evil', href }],
@@ -172,6 +173,13 @@ describe('MenuDrawer', () => {
     expect(row?.tagName).toBe('SPAN');
     expect(row?.textContent).toContain('Evil');
     expect(row?.getAttribute('class')).toBeNull();
+    const layoutWrapper = row?.firstElementChild;
+    expect(layoutWrapper?.tagName).toBe('SPAN');
+    expect(layoutWrapper?.classList.contains('w-full')).toBe(true);
+    expect(layoutWrapper?.classList.contains('flex')).toBe(true);
+    expect(layoutWrapper?.classList.contains('items-center')).toBe(true);
+    expect(layoutWrapper?.classList.contains('px-4')).toBe(true);
+    expect(layoutWrapper?.classList.contains('py-3')).toBe(true);
   });
 
   it('offers a new chat and no way to reopen an old one', () => {

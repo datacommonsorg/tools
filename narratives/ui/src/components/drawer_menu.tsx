@@ -121,20 +121,22 @@ export function MenuDrawer() {
                     target="_self"
                     aria-current={active ? 'page' : undefined}
                     onClick={closeDrawer}
-                    className="w-full flex items-center gap-3 px-4 py-3 no-underline bg-transparent cursor-pointer hover:bg-surface-soft transition-colors"
+                    className="block w-full no-underline bg-transparent hover:bg-surface-soft transition-colors"
                   >
-                    <span
-                      aria-hidden="true"
-                      className="flex justify-center w-6 shrink-0"
-                    >
+                    <span className="w-full flex items-center gap-3 px-4 py-3">
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-theme-primary' : 'bg-transparent'}`}
-                      />
-                    </span>
-                    <span
-                      className={`${ROW_LABEL_CLASSES} ${active ? 'text-theme-primary' : 'text-muted'}`}
-                    >
-                      {item.label}
+                        aria-hidden="true"
+                        className="flex justify-center w-6 shrink-0"
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-theme-primary' : 'bg-transparent'}`}
+                        />
+                      </span>
+                      <span
+                        className={`${ROW_LABEL_CLASSES} ${active ? 'text-theme-primary' : 'text-muted'}`}
+                      >
+                        {item.label}
+                      </span>
                     </span>
                   </Link>
                 );
@@ -163,7 +165,7 @@ function MenuItem({ icon, label, onClick }: Readonly<MenuItemProps>) {
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left bg-transparent border-0 cursor-pointer hover:bg-surface-soft transition-colors"
+      className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left bg-transparent border-0 hover:bg-surface-soft transition-colors"
     >
       <span className="flex items-center gap-3 text-muted">
         {icon}
