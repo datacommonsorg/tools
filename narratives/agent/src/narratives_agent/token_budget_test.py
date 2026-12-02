@@ -371,6 +371,37 @@ def test_warning_and_exhausted_cooldowns_are_independent() -> None:
     assert events == [(BudgetEventState.EXHAUSTED, 100, 100)]
 
 
+def test_is_exhausted_stays_silent_across_elapsed_cooldown_boundary() -> None:
+    # Test: `is_exhausted()` does not re-emit after cooldown elapses while
+    #   continuously exhausted.
+    # Situation: A 100-token, `4 * 60s` budget records 100 in slot 0 (emitting
+    #   `warning` and `exhausted`) and 100 in slot 1 (suppressed concurrent
+    #   overshoot), then advances to slot 4 where slot 0 expires and its 4-slot
+    #   cooldown elapses while slot 1 keeps the budget exhausted.
+    # Expectation: At slot 4, `is_exhausted()` returns `True` and `record(0)` is
+    #   a no-op with zero new callbacks; a positive `record(1)` confirms both
+    #   slot-0 cooldowns actually re-armed at slot 4.
+    now = 0.0
+    budget, events = _make_budget(100, clock=lambda: now)
+
+    budget.record(100)  # slot 0 -> warning + exhausted
+    now = 60.0
+    budget.record(100)  # slot 1 -> total 200, suppressed (1 - 0 < 4)
+    events.clear()
+
+    now = 240.0  # slot 4; slot 0 (100) expires, slot 1 (100) remains
+    assert budget.is_exhausted()
+    budget.record(0)
+    assert events == []
+
+    # Proves slot-0 cooldowns actually elapsed at slot 4 (not still suppressed).
+    budget.record(1)
+    assert events == [
+        (BudgetEventState.WARNING, 101, 100),
+        (BudgetEventState.EXHAUSTED, 101, 100),
+    ]
+
+
 @pytest.mark.parametrize(
     ("emit_at", "suppressed_at", "rearmed_at"),
     [
