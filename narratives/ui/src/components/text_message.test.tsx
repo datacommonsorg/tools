@@ -42,14 +42,18 @@ describe('MessageText', () => {
   it('renders other Markdown and unsafe links as inline text', () => {
     // Test: Markdown beyond links, an unsafe link, and two paragraphs.
     // Situation: The message holds bold text, a script URL, and a blank line.
-    // Expectation: No `strong`, link, or paragraph element renders; the text
-    //   content remains.
+    // Expectation: No `strong`, link, or paragraph element renders, the unsafe
+    //   link falls back to an unstyled span without a class attribute, and the
+    //   text content remains.
     const { container } = render(
       <MessageText
         message={'Paused **now**.\n\n[Retry](javascript:alert(1))'}
       />,
     );
     expect(container.querySelector('strong, a, p')).toBeNull();
+    const unsafeSpan = screen.getByText('Retry');
+    expect(unsafeSpan.tagName).toBe('SPAN');
+    expect(unsafeSpan.getAttribute('class')).toBeNull();
     expect(container.textContent?.replace(/\s+/g, ' ')).toBe(
       'Paused now. Retry',
     );

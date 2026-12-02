@@ -153,10 +153,10 @@ export const ResponseTab = ({ outcome, response }: ResponseTabProps) => {
                     </span>
                   </div>
                   {source.url && (
-                    <div className="mt-1">
+                    <div className="mt-1 break-all">
                       <Link
                         href={source.url}
-                        className="min-h-11 inline-flex items-center text-body-medium text-theme-primary hover:underline break-all"
+                        className="min-h-11 inline-flex items-center text-body-medium text-theme-primary hover:underline"
                       >
                         {source.url}
                       </Link>
