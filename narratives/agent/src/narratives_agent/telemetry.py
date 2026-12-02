@@ -30,10 +30,9 @@ google-genai instrumentations and from `TurnTelemetry`. Spans are serialized by
 `format_span`, which keeps only allowlisted attribute keys so that an
 instrumentation that records a URL, a client address, or message text cannot
 leak it regardless of its own configuration. The second stream consists of
-structured JSON records written to stdout: `chat_turn` and
-`transcript_rejected` records (frozen dataclasses extending `StructuredRecord`
-and serialized by `serialize_record_json`), and daily token budget threshold
-transitions (`record_budget_event`).
+structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
+and `daily_token_budget` records, each a frozen dataclass extending
+`StructuredRecord` and serialized by `serialize_record_json`.
 
 Content capture on the google-genai instrumentation is also switched off at
 its source by `configure_telemetry`, so message text is never collected in
@@ -80,7 +79,7 @@ from opentelemetry.util.types import AnyValue
 from narratives_agent.analytics.metrics import ScriptName
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini.schemas import QueryPattern
-from narratives_agent.json_value import JsonObject, json_safe
+from narratives_agent.json_value import json_safe
 
 SERVICE_NAME = "narratives-agent"
 
@@ -206,13 +205,6 @@ class ErrorType(StrEnum):
     SYNTHESIS_EMPTY = "synthesis_empty"
     SYNTHESIS_ERROR = "synthesis_error"
     SYNTHESIS_STREAM_ERROR = "synthesis_stream_error"
-
-
-class BudgetEventState(StrEnum):
-    """Threshold states reported by `daily_token_budget` telemetry records."""
-
-    WARNING = "warning"
-    EXHAUSTED = "exhausted"
 
 
 # `_ALLOWED_SPAN_ATTRIBUTES` lists the span attributes permitted to leave the
@@ -838,35 +830,6 @@ class TurnTelemetry:
         self._span.end()
 
 
-def record_budget_event(
-    state: BudgetEventState,
-    *,
-    used_tokens: int,
-    limit_tokens: int,
-    utc_day: str,
-) -> None:
-    """Emits a content-free JSON record for a daily token budget threshold.
-
-    Args:
-        state: Threshold state reached (`warning` or `exhausted`).
-        used_tokens: Cumulative Gemini tokens recorded by this instance for
-            `utc_day`.
-        limit_tokens: Configured per-instance daily token cap.
-        utc_day: ISO 8601 UTC calendar date (`YYYY-MM-DD`) of the counters.
-    """
-    severity = "ERROR" if state == BudgetEventState.EXHAUSTED else "WARNING"
-    record: JsonObject = {
-        "severity": severity,
-        "message": f"daily token budget {state}",
-        "event": "daily_token_budget",
-        "state": state,
-        "used_tokens": used_tokens,
-        "limit_tokens": limit_tokens,
-        "utc_day": utc_day,
-    }
-    _turn_logger.info(json.dumps(record))
-
-
 __all__ = [
     "MAX_RECORD_LINE_BYTES",
     "MAX_TRAFFIC_TYPE_CHARS",
@@ -874,7 +837,6 @@ __all__ = [
     "SERVICE_NAME",
     "TOOL_NAMES",
     "TURN_PHASES",
-    "BudgetEventState",
     "ErrorType",
     "Severity",
     "StructuredRecord",
@@ -893,7 +855,6 @@ __all__ = [
     "format_span",
     "instrument_app",
     "normalize_traffic_type",
-    "record_budget_event",
     "serialize_record_json",
     "write_structured_record",
 ]

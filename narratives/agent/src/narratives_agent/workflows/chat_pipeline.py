@@ -69,7 +69,10 @@ from narratives_agent.telemetry import (
     TurnTelemetry,
     write_structured_record,
 )
-from narratives_agent.token_budget import get_daily_token_budget
+from narratives_agent.token_budget import (
+    get_exhausted_budget_reason,
+    record_token_usage,
+)
 from narratives_agent.workflows.blocks import BlockSplitter, TextBlock
 from narratives_agent.workflows.chart_defaults import build_default_charts
 from narratives_agent.workflows.charts import (
@@ -197,15 +200,6 @@ _DEFAULT_FAILED_NOTE_PREFIX = "The default analysis also failed: "
 _DIAGNOSTIC_NOTE_PREFIXES = (
     _STEP_FAILED_NOTE_PREFIX,
     _DEFAULT_FAILED_NOTE_PREFIX,
-)
-
-# Pre-turn lockout reasons that end the turn before classification and omit
-# debug report emission.
-_PRE_TURN_REASONS = frozenset(
-    {
-        ErrorType.CHAT_DISABLED,
-        ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
-    }
 )
 
 type Emit = Callable[[SseFrame], None]
@@ -1144,7 +1138,6 @@ async def run_turn(
         request_debug: Whether the client requested turn debug reporting.
     """
     settings = get_settings()
-    budget = get_daily_token_budget()
     idempotency_key = transcript.current_idempotency_key
     record = TurnRecord(telemetry=TurnTelemetry())
     telemetry = record.telemetry
@@ -1164,16 +1157,17 @@ async def run_turn(
 
     config: AgentConfig | None = None
     canceled = False
+    is_pre_turn_refusal = False
     try:
         # Chat availability and daily token budget are checked before the
         # configuration is required, so `ENABLE_CHAT=false` or an exhausted
         # budget ends the turn even when no configuration is loaded.
         chat = get_chat_config()
-        pre_turn_reason: ErrorType | None = None
-        if not chat.enabled:
-            pre_turn_reason = ErrorType.CHAT_DISABLED
-        elif budget is not None and budget.is_exhausted():
-            pre_turn_reason = ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+        pre_turn_reason = (
+            ErrorType.CHAT_DISABLED
+            if not chat.enabled
+            else get_exhausted_budget_reason()
+        )
         if pre_turn_reason is not None:
             state, error_type = TerminalState.REFUSED, pre_turn_reason
             emit(
@@ -1184,6 +1178,7 @@ async def run_turn(
                     is_retryable=False,
                 )
             )
+            is_pre_turn_refusal = True
             return
         config = _require_turn_config(load_config())
         # The classify, discovery, and synthesis requests of the turn carry
@@ -1286,14 +1281,13 @@ async def run_turn(
         record.terminal_reason = error_type
         telemetry.finish(final_state, error_type)
         _write_usage_record(record, transcript, settings.build_sha)
-        if budget is not None:
-            # Counts only Gemini calls that returned `usage_metadata`; streams
-            # canceled before their final chunk and timed-out calls are omitted
-            # by the SDK even though Gemini may bill them.
-            budget.record(telemetry.tokens.total_token_count)
+        # Counts only Gemini calls that returned `usage_metadata`; streams
+        # canceled before their final chunk and timed-out calls are omitted
+        # by the SDK even though Gemini may bill them.
+        record_token_usage(telemetry.tokens.total_token_count)
         if (
             not canceled
-            and error_type not in _PRE_TURN_REASONS
+            and not is_pre_turn_refusal
             and should_emit_debug_report(
                 get_debug_report_mode(), request_debug=request_debug
             )

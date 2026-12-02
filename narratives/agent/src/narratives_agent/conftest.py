@@ -39,7 +39,7 @@ from narratives_agent.settings import (
     UNAVAILABLE_TITLE_ENV,
     get_settings,
 )
-from narratives_agent.token_budget import reset_daily_token_budget
+from narratives_agent.token_budget import reset_token_budgets
 from narratives_agent.workflows.transcript import reset_signing_key
 
 
@@ -77,7 +77,7 @@ def clear_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_adc_credentials()
     reset_model_armor_client()
     reset_secret_manager_client()
-    reset_daily_token_budget()
+    reset_token_budgets()
     yield
     get_settings.cache_clear()
     reset_signing_key()
@@ -85,7 +85,7 @@ def clear_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_adc_credentials()
     reset_model_armor_client()
     reset_secret_manager_client()
-    reset_daily_token_budget()
+    reset_token_budgets()
 
 
 class _StructuredLineCollector(logging.Handler):

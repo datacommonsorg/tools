@@ -641,9 +641,15 @@ automatically when the UTC date advances.
   Vertex AI alert threshold) whenever changing Gemini models or raising thinking
   levels in `agent-config.json`.
 - **Threshold telemetry:** Each instance emits at most one structured
-  `daily_token_budget` JSON record to stdout at 80% usage (`state: "warning"`,
-  severity `WARNING`) and one at 100% (`state: "exhausted"`, severity `ERROR`)
-  per UTC day, suitable for Cloud Logging alerts.
+  `daily_token_budget` JSON record (`schema_version` 1) to stdout at 80% usage
+  (`state: "warning"`, severity `WARNING`) and one at 100%
+  (`state: "exhausted"`, severity `ERROR`) per UTC day, suitable for Cloud
+  Logging alerts (see
+  [The `daily_token_budget` record](#the-daily_token_budget-record)).
+- **Startup logging:** At startup, the server writes one plain-text application
+  `INFO` log line stating the active per-instance daily limit (or noting that
+  token-budget enforcement is disabled). This is separate from the structured
+  `daily_token_budget` JSON records above.
 
 ### Screening prompts with Google Cloud Model Armor (optional)
 
@@ -866,13 +872,13 @@ jsonPayload.event="chat_turn" AND jsonPayload.outcome_reason=("model_armor_unava
 ### Inspecting Cloud Run logs
 
 For further diagnostics, inspect the Cloud Run service logs. The server
-writes structured JSON entries to stdout, each on one line. The `chat_turn`
-and `transcript_rejected` records start with the keys `severity`, `message`,
-`event`, and `schema_version`. `event` names the kind of entry.
-`schema_version` changes when a key of that entry is renamed or removed, or
-when the type or the meaning of a key changes. Adding a key does not change
-it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance also
-writes `daily_token_budget` JSON entries (`state: "warning"` at 80% and
+writes structured JSON entries to stdout, each on one line. The `chat_turn`,
+`transcript_rejected`, and `daily_token_budget` records start with the keys
+`severity`, `message`, `event`, and `schema_version`. `event` names the kind of
+entry. `schema_version` changes when a key of that entry is renamed or removed,
+or when the type or the meaning of a key changes. Adding a key does not change
+it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
+`daily_token_budget` records (`schema_version` 1; `state: "warning"` at 80% and
 `state: "exhausted"` at 100%, once each per UTC day, described in
 [Daily Gemini token budget](#daily-gemini-token-budget-optional)).
 
@@ -880,10 +886,11 @@ The entries do not contain text from the conversation. The server never logs
 the user's query, the answer, the model's thoughts, tool arguments, tool
 results, chart titles, or the display names of variables, places, or sources.
 Every string in an entry is a code that the server defines, an identifier that
-the server creates, a configured model name, the build SHA, a validated Vertex
-AI traffic-tier code, the ID of an analysis step (`s1`, `s2`, and so on), or a
-verified Data Commons identifier (DCID), facet ID, place type, or observation
-date from a fetched table that returned rows.
+the server creates, the server's UTC calendar date, a configured model name,
+the build SHA, a validated Vertex AI traffic-tier code, the ID of an analysis
+step (`s1`, `s2`, and so on), or a verified Data Commons identifier (DCID),
+facet ID, place type, or observation date from a fetched table that returned
+rows.
 
 A container runtime splits a line that is longer than 16 KiB across multiple
 log entries, and Cloud Logging cannot parse a split line as one JSON entry.
@@ -1195,6 +1202,24 @@ starts after turn 0 without a summary), `non_contiguous_turns`,
 `duplicate_idempotency_key`, or `signature_mismatch`. The record does not
 include the conversation ID or any other value from the request, because a
 rejected request does not have a verified conversation ID.
+
+#### The `daily_token_budget` record
+
+When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes one
+`daily_token_budget` record (`schema_version` 1) the first time its cumulative
+usage reaches 80% of the cap and one when it reaches 100%, per UTC calendar
+day:
+
+| Key | Type | Value |
+| :--- | :--- | :--- |
+| `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
+| `message` | string | `daily token budget <state>` |
+| `event` | string | `daily_token_budget` |
+| `schema_version` | integer | `1` |
+| `state` | string | `warning` or `exhausted` |
+| `used_tokens` | integer | Cumulative Gemini tokens recorded for `utc_day` |
+| `limit_tokens` | integer | Configured per-instance daily token cap |
+| `utc_day` | string | Server's ISO 8601 UTC date (`YYYY-MM-DD`) |
 
 #### The turn span
 

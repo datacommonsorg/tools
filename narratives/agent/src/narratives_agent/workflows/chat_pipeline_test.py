@@ -159,7 +159,10 @@ from narratives_agent.telemetry import (
     TokenUsage,
     TurnTelemetry,
 )
-from narratives_agent.token_budget import get_daily_token_budget
+from narratives_agent.token_budget import (
+    get_exhausted_budget_reason,
+    record_token_usage,
+)
 from narratives_agent.workflows import chat_pipeline
 from narratives_agent.workflows import classify as classify_module
 from narratives_agent.workflows import follow_up as follow_up_module
@@ -2824,9 +2827,7 @@ async def test_run_turn_aborts_immediately_when_token_budget_is_exhausted(
     monkeypatch.setenv(DEBUG_REPORT_ENV, "on")
     if unavailable_message is not None:
         monkeypatch.setenv(UNAVAILABLE_MESSAGE_ENV, unavailable_message)
-    budget = get_daily_token_budget()
-    assert budget is not None
-    budget.record(100)
+    record_token_usage(100)
 
     async def fail_classify(*args: object, **_: object) -> Admitted:
         pytest.fail("classify_query should not run when budget is exhausted")
@@ -2868,9 +2869,10 @@ async def test_chat_disabled_takes_precedence_over_exhausted_token_budget(
     #   `daily_token_budget_exhausted`.
     monkeypatch.setenv(ENABLE_CHAT_ENV, "false")
     monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
-    budget = get_daily_token_budget()
-    assert budget is not None
-    budget.record(100)
+    record_token_usage(100)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
 
     await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
 
@@ -2962,9 +2964,9 @@ async def test_failed_turn_still_records_spent_tokens_in_budget(
 
     await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
 
-    budget = get_daily_token_budget()
-    assert budget is not None
-    assert budget.is_exhausted()
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
     assert turn.finished == [(TerminalState.ERROR, ErrorType.MCP_UNAVAILABLE)]
 
 
@@ -3009,9 +3011,9 @@ async def test_canceled_turn_still_records_spent_tokens_in_budget(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    budget = get_daily_token_budget()
-    assert budget is not None
-    assert budget.is_exhausted()
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
     assert turn.finished == [(TerminalState.CANCELED, None)]
 
 
@@ -3999,9 +4001,7 @@ def _refuse_turn_at(
     if stage == "availability":
         if reason == "daily_token_budget_exhausted":
             monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
-            budget = get_daily_token_budget()
-            assert budget is not None
-            budget.record(100)
+            record_token_usage(100)
         else:
             monkeypatch.setenv(ENABLE_CHAT_ENV, "false")
         return

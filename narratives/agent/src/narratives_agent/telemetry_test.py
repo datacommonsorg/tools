@@ -34,9 +34,7 @@ Verifies these behaviors in `telemetry`:
    with its keys in the order of the dataclass fields and a non-finite
    number as `null`. The line is the text that `serialize_record_json`
    returns, which also serializes a part of a record.
-10. `record_budget_event` emits content-free `daily_token_budget` JSON records
-    at `WARNING` and `ERROR` severities.
-11. `TokenUsage` lists a call only when it has a role, and it counts
+10. `TokenUsage` lists a call only when it has a role, and it counts
     interrupted streamed calls apart from the token totals.
 """
 
@@ -1099,48 +1097,3 @@ def test_write_structured_record_warns_when_a_line_exceeds_the_size_limit(
     assert "sample" in warning.getMessage()
     assert str(telemetry.MAX_RECORD_LINE_BYTES) in warning.getMessage()
     assert oversized_value not in warning.getMessage()
-
-
-@pytest.mark.parametrize(
-    ("state", "expected_severity", "used_tokens"),
-    [
-        pytest.param(
-            telemetry.BudgetEventState.WARNING, "WARNING", 800, id="warning"
-        ),
-        pytest.param(
-            telemetry.BudgetEventState.EXHAUSTED,
-            "ERROR",
-            1000,
-            id="exhausted",
-        ),
-    ],
-)
-def test_record_budget_event_emits_structured_content_free_json(
-    structured_lines: list[str],
-    state: telemetry.BudgetEventState,
-    expected_severity: str,
-    used_tokens: int,
-) -> None:
-    # Test: Structured `daily_token_budget` event schema and severity.
-    # Situation: `record_budget_event` is invoked for the `warning` and
-    #   `exhausted` states.
-    # Expectation: One JSON line is written to the structured stdout logger
-    #   with severity WARNING or ERROR and only the allowlisted operational
-    #   budget fields.
-    telemetry.record_budget_event(
-        state,
-        used_tokens=used_tokens,
-        limit_tokens=1000,
-        utc_day="2026-11-20",
-    )
-
-    (message,) = structured_lines
-    assert json.loads(message) == {
-        "severity": expected_severity,
-        "message": f"daily token budget {state}",
-        "event": "daily_token_budget",
-        "state": state,
-        "used_tokens": used_tokens,
-        "limit_tokens": 1000,
-        "utc_day": "2026-11-20",
-    }
