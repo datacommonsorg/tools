@@ -6,11 +6,6 @@
 #
 # Validates without pushing or deploying.
 
-substitutions:
-  _AR_REGION: us-central1
-  _AR_REPO: custom-dc
-  # _PR_BRANCH is set automatically by Cloud Build for PR triggers.
-
 steps:
   # 1. Terraform formatting + validation
   - id: terraform-fmt
