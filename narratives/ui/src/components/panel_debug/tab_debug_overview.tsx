@@ -20,8 +20,11 @@
  */
 
 import {
+  DEBUG_OVERVIEW_LABELS,
   DEBUG_PANEL_COPY,
   DEBUG_SECTION_HEADINGS,
+  DEBUG_TOKEN_TOTAL_LABELS,
+  formatCacheHitRate,
 } from '@/src/components/panel_debug/copy_debug';
 import type { TurnDebugReport } from '@/src/components/panel_debug/report_debug';
 import {
@@ -57,13 +60,13 @@ export const OverviewTab = ({
       <DebugSection label={DEBUG_SECTION_HEADINGS.turnOutcome}>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-body-medium">
           <DebugField
-            label="Kind"
+            label={DEBUG_OVERVIEW_LABELS.kind}
             value={outcome.kind}
             valueClassName="font-medium"
           />
           {'reason' in outcome && (
             <DebugField
-              label="Terminal reason"
+              label={DEBUG_OVERVIEW_LABELS.terminalReason}
               value={
                 serverReport?.terminalReason ??
                 outcome.reason ??
@@ -74,28 +77,34 @@ export const OverviewTab = ({
           {serverReport && (
             <>
               <DebugField
-                label="Server terminal state"
+                label={DEBUG_OVERVIEW_LABELS.serverTerminalState}
                 value={serverReport.terminalState}
               />
               <DebugField
-                label="Clarification"
-                value={serverReport.isClarification ? 'Yes' : 'No'}
+                label={DEBUG_OVERVIEW_LABELS.clarification}
+                value={
+                  serverReport.isClarification
+                    ? DEBUG_PANEL_COPY.yes
+                    : DEBUG_PANEL_COPY.no
+                }
               />
               <DebugField
-                label="Query pattern"
+                label={DEBUG_OVERVIEW_LABELS.queryPattern}
                 value={serverReport.pattern ?? DEBUG_PANEL_COPY.noneFallback}
               />
             </>
           )}
           {outcome.kind === 'done' && (
             <DebugField
-              label="Truncated"
-              value={outcome.truncated ? 'Yes' : 'No'}
+              label={DEBUG_OVERVIEW_LABELS.truncated}
+              value={
+                outcome.truncated ? DEBUG_PANEL_COPY.yes : DEBUG_PANEL_COPY.no
+              }
             />
           )}
           {outcome.kind === 'refused' && (
             <DebugField
-              label="Refusal message"
+              label={DEBUG_OVERVIEW_LABELS.refusalMessage}
               value={outcome.message}
               spanTwo
               valueClassName="break-words"
@@ -103,14 +112,17 @@ export const OverviewTab = ({
           )}
           {outcome.kind === 'error' && (
             <DebugField
-              label="Error detail"
+              label={DEBUG_OVERVIEW_LABELS.errorDetail}
               value={outcome.error}
               spanTwo
               valueClassName="break-words text-error"
             />
           )}
           {outcome.kind === 'in_progress' && (
-            <DebugField label="Pipeline phase" value={outcome.phase} />
+            <DebugField
+              label={DEBUG_OVERVIEW_LABELS.pipelinePhase}
+              value={outcome.phase}
+            />
           )}
         </dl>
       </DebugSection>
@@ -118,7 +130,7 @@ export const OverviewTab = ({
       <DebugSection label={DEBUG_SECTION_HEADINGS.turnIdentifiers}>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-body-medium">
           <DebugField
-            label="Turn index"
+            label={DEBUG_OVERVIEW_LABELS.turnIndex}
             value={
               report.turnIndex !== null
                 ? report.turnIndex
@@ -126,13 +138,13 @@ export const OverviewTab = ({
             }
           />
           <DebugField
-            label="Idempotency key"
+            label={DEBUG_OVERVIEW_LABELS.idempotencyKey}
             value={report.idempotencyKey ?? DEBUG_PANEL_COPY.noneFallback}
             valueClassName={`${DEBUG_MONO_TEXT_CLASSES} break-all`}
           />
           {serverReport && (
             <DebugField
-              label="Server turn ID"
+              label={DEBUG_OVERVIEW_LABELS.serverTurnId}
               value={serverReport.turnId}
               valueClassName={`${DEBUG_MONO_TEXT_CLASSES} break-all`}
             />
@@ -143,57 +155,65 @@ export const OverviewTab = ({
       <DebugSection label={DEBUG_SECTION_HEADINGS.summaryCounts}>
         <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 text-body-medium">
           <DebugField
-            label="Tool calls"
+            label={DEBUG_OVERVIEW_LABELS.toolCalls}
             value={report.trajectory.toolCalls.length}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Thoughts"
+            label={DEBUG_OVERVIEW_LABELS.thoughts}
             value={report.trajectory.thoughts.length}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Answer blocks"
+            label={DEBUG_OVERVIEW_LABELS.answerBlocks}
             value={report.response.blocks.length}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Citations"
+            label={DEBUG_OVERVIEW_LABELS.citations}
             value={report.response.provenance.length}
             valueClassName="font-medium"
           />
           {serverReport && (
             <>
               <DebugField
-                label="Cached tables"
+                label={DEBUG_OVERVIEW_LABELS.cachedTables}
                 value={serverReport.tables.length}
                 valueClassName="font-medium"
               />
               <DebugField
-                label="MCP iterations"
+                label={DEBUG_OVERVIEW_LABELS.mcpIterations}
                 value={serverReport.mcpIterations}
                 valueClassName="font-medium"
               />
               <DebugField
-                label="Processing retries"
+                label={DEBUG_OVERVIEW_LABELS.processingRetries}
                 value={serverReport.processingRetries}
                 valueClassName="font-medium"
               />
               <DebugField
-                label="Charts emitted / rejected"
+                label={DEBUG_OVERVIEW_LABELS.chartsEmittedRejected}
                 value={`${serverReport.chartsEmitted} / ${serverReport.chartsRejected}`}
                 valueClassName="font-medium"
               />
               <DebugField
-                label="Title"
+                label={DEBUG_OVERVIEW_LABELS.title}
                 value={
                   serverReport.titleOutcome ?? DEBUG_PANEL_COPY.noneFallback
                 }
                 valueClassName="font-medium"
               />
               <DebugField
-                label="Total tokens"
+                label={DEBUG_TOKEN_TOTAL_LABELS.totalTokens}
                 value={serverReport.tokens.totalTokenCount.toLocaleString()}
+                valueClassName="font-medium"
+              />
+              <DebugField
+                label={DEBUG_TOKEN_TOTAL_LABELS.cacheHitRate}
+                value={formatCacheHitRate(
+                  serverReport.tokens.promptTokenCount,
+                  serverReport.tokens.cachedContentTokenCount,
+                )}
                 valueClassName="font-medium"
               />
             </>
@@ -204,15 +224,19 @@ export const OverviewTab = ({
       <DebugSection label={DEBUG_SECTION_HEADINGS.conversationContext}>
         <dl className="flex flex-col gap-2 text-body-medium">
           <DebugField
-            label="Signed in window"
-            value={context.signedInWindow ? 'Yes' : 'No'}
+            label={DEBUG_OVERVIEW_LABELS.signedInWindow}
+            value={
+              context.signedInWindow
+                ? DEBUG_PANEL_COPY.yes
+                : DEBUG_PANEL_COPY.no
+            }
           />
           <DebugField
-            label="Compacted summary"
+            label={DEBUG_OVERVIEW_LABELS.compactedSummary}
             value={context.compactedSummary ?? DEBUG_PANEL_COPY.noneFallback}
           />
           <DebugField
-            label="State slots"
+            label={DEBUG_OVERVIEW_LABELS.stateSlots}
             value={
               context.stateSlots &&
               Object.keys(context.stateSlots).length > 0 ? (

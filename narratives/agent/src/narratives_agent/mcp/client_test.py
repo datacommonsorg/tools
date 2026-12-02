@@ -932,26 +932,37 @@ def test_describe_error_prefers_the_underlying_failure_over_connection_closed(
 @pytest.mark.parametrize(
     ("configured", "expected"),
     [
-        ("http://127.0.0.1:8082", "http://127.0.0.1:8082/mcp"),
-        ("http://127.0.0.1:8082/", "http://127.0.0.1:8082/mcp"),
-        ("https://api.datacommons.org/mcp", "https://api.datacommons.org/mcp"),
+        ("http://127.0.0.1:8082", "http://127.0.0.1:8082/mcp/v1"),
+        ("http://127.0.0.1:8082/", "http://127.0.0.1:8082/mcp/v1"),
+        ("http://127.0.0.1:8082/mcp", "http://127.0.0.1:8082/mcp"),
+        (
+            "https://api.datacommons.org/mcp/v1",
+            "https://api.datacommons.org/mcp/v1",
+        ),
         (
             "https://host.example/custom/path",
             "https://host.example/custom/path",
         ),
     ],
-    ids=["bare origin", "origin with slash", "explicit /mcp", "custom path"],
+    ids=[
+        "bare origin",
+        "origin with slash",
+        "explicit /mcp",
+        "explicit /mcp/v1",
+        "custom path",
+    ],
 )
-def test_normalize_url_appends_mcp_only_to_bare_origins(
+def test_normalize_url_appends_endpoint_path_only_to_bare_origins(
     configured: str, expected: str
 ) -> None:
-    # Test: `_normalize_url` appends `/mcp` only when the configured URL has
-    #   no path component.
+    # Test: `_normalize_url` appends `/mcp/v1` only when the configured URL
+    #   has no path component.
     # Situation: `_normalize_url` is called with a bare origin, an origin with
-    #   a trailing slash, a URL ending in `/mcp`, and a URL with a custom
-    #   path.
-    # Expectation: Bare origins gain `/mcp`, while URLs that already contain a
-    #   path are returned unchanged.
+    #   a trailing slash, a URL ending in `/mcp`, a URL ending in `/mcp/v1`,
+    #   and a URL with a custom path.
+    # Expectation: Bare origins gain `/mcp/v1`, while URLs that already
+    #   contain a path, including the non-versioned `/mcp`, are returned
+    #   unchanged.
     assert client._normalize_url(configured) == expected
 
 
@@ -961,18 +972,24 @@ def test_normalize_url_appends_mcp_only_to_bare_origins(
         (
             "https://env.example",
             AgentConfig(mcp=McpConfig(server_url="https://config.example")),
-            "https://env.example/mcp",
+            "https://env.example/mcp/v1",
+        ),
+        (
+            "https://api.datacommons.org/mcp/v1",
+            AgentConfig(mcp=McpConfig(server_url="https://config.example")),
+            "https://api.datacommons.org/mcp/v1",
         ),
         (
             "",
             AgentConfig(mcp=McpConfig(server_url="https://config.example")),
-            "https://config.example/mcp",
+            "https://config.example/mcp/v1",
         ),
-        ("", AgentConfig(), "http://localhost:4321/mcp"),
-        ("", None, "http://localhost:4321/mcp"),
+        ("", AgentConfig(), "http://localhost:4321/mcp/v1"),
+        ("", None, "http://localhost:4321/mcp/v1"),
     ],
     ids=[
         "MCP_SERVER_URL wins",
+        "MCP_SERVER_URL with /mcp/v1 path",
         "config next",
         "localhost fallback",
         "no configuration loaded",
@@ -988,10 +1005,12 @@ def test_mcp_url_resolution_order(
     #   `mcp.server_url`, and finally the localhost fallback, caching the
     #   result.
     # Situation: `mcp_url` is called with `MCP_SERVER_URL` and `mcp.server_url`
-    #   configured in each precedence combination, and once with no
-    #   configuration loaded.
+    #   configured in each precedence combination, once with `MCP_SERVER_URL`
+    #   set to the hosted `/mcp/v1` endpoint, and once with no configuration
+    #   loaded.
     # Expectation: `MCP_SERVER_URL` takes precedence over `mcp.server_url`,
-    #   which takes precedence over `http://localhost:<mcp_port>/mcp`; a
+    #   which takes precedence over `http://localhost:<mcp_port>/mcp/v1`; a
+    #   bare origin gains `/mcp/v1`; the `/mcp/v1` URL resolves unchanged; a
     #   missing configuration selects the fallback; and a later call returns
     #   the cached URL even though the configuration has changed.
     monkeypatch.setattr(client, "_URL_CACHE", {})
