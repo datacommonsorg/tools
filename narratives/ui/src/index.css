@@ -332,9 +332,9 @@
   --static-display-medium-size: 45px;
   --static-display-medium-line-height: 52px;
 
-  --static-headline-large-font: var(--font-display, 'Google Sans');
-  --static-headline-large-size: 28px;
-  --static-headline-large-line-height: 40px;
+  --static-headline-medium-font: var(--font-display, 'Google Sans');
+  --static-headline-medium-size: 28px;
+  --static-headline-medium-line-height: 36px;
 
   --static-headline-small-font: var(--font-display, 'Google Sans');
   --static-headline-small-size: 24px;
@@ -493,17 +493,30 @@ select:not(:disabled) {
 }
 
 /* Unavailable note: its artwork at full width along the top edge, on the
-   artwork's own background color. The color is its own declaration so it
-   still applies where `image-set()` is unsupported. */
+   artwork's own background color. A media query, not `image-set()`, picks
+   the 2x file so Vite resolves both assets at build time. */
 @utility unavailable-art {
   background-color: var(--color-surface-unavailable);
-  background-image: image-set(
-    url('./assets/art_unavailable.webp') 1x,
-    url('./assets/art_unavailable@2x.webp') 2x
-  );
+  background-image: url('./assets/art_unavailable.webp');
   background-position: top;
   background-size: 100% auto;
   background-repeat: no-repeat;
+  @media (min-resolution: 1.5dppx) {
+    background-image: url('./assets/art_unavailable@2x.webp');
+  }
+}
+
+/* Unavailable note: the modal dialogs' fade colors over the artwork's lower
+   part. Depth and top padding scale with the note's width (`cqw`), as the
+   artwork does, so the fade holds at any width; needs `@container` on the
+   note. */
+@utility unavailable-fade {
+  padding-top: 15cqw;
+  background-image: linear-gradient(
+    to bottom,
+    var(--color-dialog-fade-start),
+    var(--color-dialog-fade-end) 15cqw
+  );
 }
 
 @utility glow-ring {
@@ -611,12 +624,12 @@ select:not(:disabled) {
   letter-spacing: 0;
 }
 
-.text-headline-large-emphasized {
-  font-family: var(--static-headline-large-font, 'Google Sans');
-  font-size: var(--static-headline-large-size, 28px);
+.text-headline-medium-emphasized {
+  font-family: var(--static-headline-medium-font, 'Google Sans');
+  font-size: var(--static-headline-medium-size, 28px);
   font-style: normal;
   font-weight: 500;
-  line-height: var(--static-headline-large-line-height, 40px);
+  line-height: var(--static-headline-medium-line-height, 36px);
   letter-spacing: 0;
 }
 

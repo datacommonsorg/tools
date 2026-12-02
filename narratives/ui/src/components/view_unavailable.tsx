@@ -75,17 +75,17 @@ export function UnavailableView() {
               variants={INTRO_FADE_UP_VARIANTS}
               role="note"
               aria-labelledby={titleId}
-              className="m-auto w-full max-w-160 rounded-dialog overflow-clip unavailable-art shadow-elevated text-left"
+              className="m-auto w-full max-w-160 @container rounded-dialog overflow-clip unavailable-art shadow-elevated text-left"
             >
               {/* Starts the text over the artwork's lower part at any note
                   width. */}
               <div aria-hidden="true" className="aspect-unavailable-art" />
               {/* The modal dialogs' fade colors over the artwork's lower
                   part, so its figures fade out behind the text. */}
-              <div className="flex flex-col gap-3 px-11 pt-24 pb-11 bg-linear-to-b from-dialog-fade-start to-dialog-fade-end to-35%">
+              <div className="flex flex-col gap-3 px-11 pb-11 unavailable-fade">
                 <h2
                   id={titleId}
-                  className="text-headline-large-emphasized text-headline"
+                  className="text-headline-medium-emphasized text-headline"
                 >
                   {unavailableTitle}
                 </h2>
