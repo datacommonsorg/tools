@@ -493,15 +493,17 @@ select:not(:disabled) {
 }
 
 /* Unavailable note: its artwork at full width along the top edge, on the
-   artwork's own background color. */
+   artwork's own background color. The color is its own declaration so it
+   still applies where `image-set()` is unsupported. */
 @utility unavailable-art {
-  background:
-    image-set(
-      url('./assets/art_unavailable.webp') 1x,
-      url('./assets/art_unavailable@2x.webp') 2x
-    )
-    top / 100% auto no-repeat,
-    var(--color-surface-unavailable);
+  background-color: var(--color-surface-unavailable);
+  background-image: image-set(
+    url('./assets/art_unavailable.webp') 1x,
+    url('./assets/art_unavailable@2x.webp') 2x
+  );
+  background-position: top;
+  background-size: 100% auto;
+  background-repeat: no-repeat;
 }
 
 @utility glow-ring {
