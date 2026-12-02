@@ -43,13 +43,14 @@ steps:
         export PNPM_HOME="/root/.local/share/pnpm"
         export PATH="$$PNPM_HOME:$$PATH"
         pnpm add -g ajv-cli@5 ajv-formats@3
-        ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d schemas/agent-config.example.json
-        ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d defaults/agent-config.json
+        export NODE_PATH="$$(pnpm root -g)"
+        ajv validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d schemas/agent-config.example.json
+        ajv validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d defaults/agent-config.json
         for t in schemas/theme.example.json \
                  schemas/theme.neutral.example.json \
                  schemas/theme.base-dc.example.json \
                  defaults/theme.json; do
-          ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/theme.schema.json -d "$$t"
+          ajv validate --spec=draft2020 -c ajv-formats -s schemas/theme.schema.json -d "$$t"
         done
 
   # 4. Build the multi-stage application image (no push) and run an in-container
