@@ -99,9 +99,9 @@ _HTTP_NOT_FOUND = 404
 _CLIENT_NAME = "narratives-agent"
 _CLIENT_VERSION = version(_CLIENT_NAME)
 
-# The path of the versioned MCP endpoint, which serves the MCP 1.3.x tool
-# surface that the agent requires.
-_ENDPOINT_PATH = "/mcp/v1"
+# The default path of the versioned MCP endpoint, which serves the MCP 1.3.x
+# tool surface that the agent requires.
+_DEFAULT_ENDPOINT_PATH = "/mcp/v1"
 
 # The endpoint URL is resolved on first use rather than at import time because
 # `load_config()` returns the configuration that `bootstrap_config_from_url()`
@@ -335,7 +335,7 @@ def _normalize_url(url: str) -> str:
     failing with HTTP 404. A URL that already has a path is returned unchanged.
     """
     if urlparse(url).path in ("", "/"):
-        return url.rstrip("/") + _ENDPOINT_PATH
+        return url.rstrip("/") + _DEFAULT_ENDPOINT_PATH
     return url
 
 
@@ -359,7 +359,7 @@ def mcp_url() -> str:
     resolved = (
         _normalize_url(configured)
         if configured
-        else f"http://localhost:{settings.mcp_port}{_ENDPOINT_PATH}"
+        else f"http://localhost:{settings.mcp_port}{_DEFAULT_ENDPOINT_PATH}"
     )
     _URL_CACHE["url"] = resolved
     logger.info("MCP endpoint resolved to %s", resolved)

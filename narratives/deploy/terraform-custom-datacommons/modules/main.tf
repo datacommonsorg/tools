@@ -13,7 +13,7 @@
 # config_base_url only.
 
 locals {
-  data_plane_url   = var.public_dc_url
+  data_plane_url   = trimsuffix(var.public_dc_url, "/")
   mcp_url          = "${local.data_plane_url}/mcp/v1"
   app_service_name = "${var.instance}-app"
 }
