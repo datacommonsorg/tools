@@ -404,8 +404,9 @@ class Settings(BaseSettings):
     # screened.
     unavailable_message: str = ""
 
-    # Optional per-instance daily Gemini token limit, resetting at UTC midnight.
-    # When unset, token-budget enforcement is disabled.
+    # Optional per-instance daily Gemini token limit over a rolling 24-hour
+    # window (1-minute monotonic slots). When unset, token-budget enforcement
+    # is disabled.
     daily_token_budget_per_instance: PositiveInt | None = None
 
     # When set, overrides `debug.report` in agent-config.json in either

@@ -564,10 +564,11 @@ since Vite does not read them. `/healthz` and `/agent/health` keep answering
 
 Set `DAILY_TOKEN_BUDGET_PER_INSTANCE` to a positive integer to cap the total
 Gemini tokens (`total_token_count`, including prompt, output, and thinking
-tokens) that each agent instance may spend per UTC calendar day. When the
-variable is unset or blank, budget enforcement is disabled. A zero, negative,
-or non-integer value fails startup validation so a misconfigured deployment
-does not start unguarded.
+tokens) that each agent instance may spend over a rolling 24-hour window
+(tracked with a monotonic clock in 1,440 one-minute slots, covering 23h59m to
+24h00m). When the variable is unset or blank, budget enforcement is disabled. A
+zero, negative, or non-integer value fails startup validation so a
+misconfigured deployment does not start unguarded.
 
 Once an instance reaches or exceeds its daily limit, `POST /agent/chat/stream`
 immediately ends new turns with a non-retryable terminal error frame
@@ -576,7 +577,7 @@ effective `chat.unavailable_message` (or `UNAVAILABLE_MESSAGE`), before calling
 Model Armor, Gemini, or MCP. `/healthz` and `/agent/health` keep answering
 `200`. In a multi-replica environment, an exhausted instance still receives
 routed requests and returns this error even while sibling replicas still have
-tokens remaining for the day; uneven errors are expected under per-instance
+tokens remaining in their window; uneven errors are expected under per-instance
 tracking until global token tracking is introduced.
 
 Turns already in flight finish and record tokens from their completed Gemini
@@ -587,8 +588,8 @@ model calls are not added to the instance's counter even though Gemini or
 Vertex AI may bill them. The `chat_turn` record of a turn counts its
 discovery and synthesis calls that were cut off in this way in
 `tokens.interrupted_stream_calls` (see
-[The `chat_turn` record](#the-chat_turn-record)). Counters reset
-automatically when the UTC date advances.
+[The `chat_turn` record](#the-chat_turn-record)). Capacity recovers gradually
+as 1-minute slots age out of the rolling 24-hour window.
 
 - **Cloud Run:**
 
@@ -629,22 +630,23 @@ automatically when the UTC date advances.
   process memory (one Uvicorn worker per container). For fixed-replica GKE
   deployments, set the per-instance cap to `global daily cap / replicas`; pod
   restarts, rollouts, or changing the variable via `kubectl set env` reset each
-  restarted instance's counter to zero for the current UTC day. On Cloud Run,
-  where `app_min_instances` defaults to `0` and the service scales down and
-  starts fresh containers at zero repeatedly over a day, the cap bounds tokens
-  per container instance lifetime (at most one UTC day) rather than total daily
-  service spend. Pair this cap with a project-level Vertex AI token alert or
-  quota to bound total daily spend, and use `ENABLE_CHAT=false` for an
-  immediate stop across all instances.
+  restarted instance's rolling window and threshold cooldown timers to zero. On
+  Cloud Run, where `app_min_instances` defaults to `0` and the service scales
+  down and starts fresh containers at zero repeatedly over a day, the cap bounds
+  tokens per container instance lifetime (at most one rolling 24-hour window)
+  rather than total daily service spend. Pair this cap with a project-level
+  Vertex AI token alert or quota to bound total daily spend, and use
+  `ENABLE_CHAT=false` for an immediate stop across all instances.
 - **Model and thinking-level changes:** Because the budget counts tokens rather
   than dollars, re-size `DAILY_TOKEN_BUDGET_PER_INSTANCE` (and any project-level
   Vertex AI alert threshold) whenever changing Gemini models or raising thinking
   levels in `agent-config.json`.
-- **Threshold telemetry:** Each instance emits at most one structured
-  `daily_token_budget` JSON record (`schema_version` 1) to stdout at 80% usage
-  (`state: "warning"`, severity `WARNING`) and one at 100%
-  (`state: "exhausted"`, severity `ERROR`) per UTC day, suitable for Cloud
-  Logging alerts (see
+- **Threshold telemetry:** Each instance emits a structured
+  `daily_token_budget` JSON record (`schema_version` 2) to stdout at 80% usage
+  (`state: "warning"`, severity `WARNING`) and at 100% (`state: "exhausted"`,
+  severity `ERROR`), debounced independently per rolling 24-hour window (each
+  state re-arms once its emitting 1-minute slot expires; restarts and rollouts
+  reset cooldown timers to zero), suitable for Cloud Logging alerts (see
   [The `daily_token_budget` record](#the-daily_token_budget-record)).
 - **Startup logging:** At startup, the server writes one plain-text application
   `INFO` log line stating the active per-instance daily limit (or noting that
@@ -878,19 +880,19 @@ writes structured JSON entries to stdout, each on one line. The `chat_turn`,
 entry. `schema_version` changes when a key of that entry is renamed or removed,
 or when the type or the meaning of a key changes. Adding a key does not change
 it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
-`daily_token_budget` records (`schema_version` 1; `state: "warning"` at 80% and
-`state: "exhausted"` at 100%, once each per UTC day, described in
+`daily_token_budget` records (`schema_version` 2; `state: "warning"` at 80% and
+`state: "exhausted"` at 100%, debounced independently per rolling 24-hour
+window, described in
 [Daily Gemini token budget](#daily-gemini-token-budget-optional)).
 
 The entries do not contain text from the conversation. The server never logs
 the user's query, the answer, the model's thoughts, tool arguments, tool
 results, chart titles, or the display names of variables, places, or sources.
 Every string in an entry is a code that the server defines, an identifier that
-the server creates, the server's UTC calendar date, a configured model name,
-the build SHA, a validated Vertex AI traffic-tier code, the ID of an analysis
-step (`s1`, `s2`, and so on), or a verified Data Commons identifier (DCID),
-facet ID, place type, or observation date from a fetched table that returned
-rows.
+the server creates, a configured model name, the build SHA, a validated Vertex
+AI traffic-tier code, the ID of an analysis step (`s1`, `s2`, and so on), or a
+verified Data Commons identifier (DCID), facet ID, place type, or observation
+date from a fetched table that returned rows.
 
 A container runtime splits a line that is longer than 16 KiB across multiple
 log entries, and Cloud Logging cannot parse a split line as one JSON entry.
@@ -1205,21 +1207,27 @@ rejected request does not have a verified conversation ID.
 
 #### The `daily_token_budget` record
 
-When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes one
-`daily_token_budget` record (`schema_version` 1) the first time its cumulative
-usage reaches 80% of the cap and one when it reaches 100%, per UTC calendar
-day:
+When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes a
+`daily_token_budget` record (`schema_version` 2) when cumulative usage in its
+rolling 24-hour window (`86400` seconds, tracked in 1,440 one-minute monotonic
+slots) is at or above 80% (`warning`) or 100% (`exhausted`) of the cap. Records
+emit only when a turn records positive tokens, so continuous exhaustion across a
+cooldown boundary does not re-emit until capacity frees and a new turn completes
+(`chat_turn` records reflect active refused turns). Each state is debounced
+independently for 1,440 slots and re-arms once its emitting slot expires; pod
+restarts and rollouts reset both the rolling window and threshold cooldown
+timers to zero:
 
 | Key | Type | Value |
 | :--- | :--- | :--- |
 | `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
 | `message` | string | `daily token budget <state>` |
 | `event` | string | `daily_token_budget` |
-| `schema_version` | integer | `1` |
+| `schema_version` | integer | `2` |
 | `state` | string | `warning` or `exhausted` |
-| `used_tokens` | integer | Cumulative Gemini tokens recorded for `utc_day` |
+| `used_tokens` | integer | Cumulative Gemini tokens in the active window |
 | `limit_tokens` | integer | Configured per-instance daily token cap |
-| `utc_day` | string | Server's ISO 8601 UTC date (`YYYY-MM-DD`) |
+| `window_seconds` | integer | Rolling window duration in seconds (`86400`) |
 
 #### The turn span
 
