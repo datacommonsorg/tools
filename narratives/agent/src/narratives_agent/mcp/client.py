@@ -99,6 +99,10 @@ _HTTP_NOT_FOUND = 404
 _CLIENT_NAME = "narratives-agent"
 _CLIENT_VERSION = version(_CLIENT_NAME)
 
+# The default path of the versioned MCP endpoint, which serves the MCP 1.3.x
+# tool surface that the agent requires.
+_DEFAULT_ENDPOINT_PATH = "/mcp/v1"
+
 # The endpoint URL is resolved on first use rather than at import time because
 # `load_config()` returns the configuration that `bootstrap_config_from_url()`
 # loads during application startup. Storing the cached URL in a dictionary
@@ -323,15 +327,15 @@ def reset_client() -> None:
 
 
 def _normalize_url(url: str) -> str:
-    """Appends `/mcp` when the configured URL is a bare origin with no path.
+    """Appends `/mcp/v1` when the configured URL is a bare origin with no path.
 
     Configuration files often specify `mcp.server_url` as a bare origin such as
-    `http://127.0.0.1:8082`, while the MCP endpoint is served at `/mcp`.
+    `http://127.0.0.1:8082`, while the MCP endpoint is served at `/mcp/v1`.
     Normalizing bare origins prevents configuration values without a path from
-    failing with HTTP 404.
+    failing with HTTP 404. A URL that already has a path is returned unchanged.
     """
     if urlparse(url).path in ("", "/"):
-        return url.rstrip("/") + "/mcp"
+        return url.rstrip("/") + _DEFAULT_ENDPOINT_PATH
     return url
 
 
@@ -339,9 +343,9 @@ def mcp_url() -> str:
     """Resolves and caches the MCP server endpoint URL.
 
     Checks `MCP_SERVER_URL` first, then `mcp.server_url` in the agent
-    configuration, and finally falls back to `http://localhost:<mcp_port>/mcp`
-    for co-located sidecar deployments. The resolved URL is cached after the
-    first call.
+    configuration, and finally falls back to
+    `http://localhost:<mcp_port>/mcp/v1` for co-located sidecar deployments.
+    The resolved URL is cached after the first call.
     """
     if "url" in _URL_CACHE:
         return _URL_CACHE["url"]
@@ -355,7 +359,7 @@ def mcp_url() -> str:
     resolved = (
         _normalize_url(configured)
         if configured
-        else f"http://localhost:{settings.mcp_port}/mcp"
+        else f"http://localhost:{settings.mcp_port}{_DEFAULT_ENDPOINT_PATH}"
     )
     _URL_CACHE["url"] = resolved
     logger.info("MCP endpoint resolved to %s", resolved)

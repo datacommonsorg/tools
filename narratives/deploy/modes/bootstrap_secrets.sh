@@ -44,7 +44,7 @@ add_secret_version_if_changed() {
 }
 
 run_bootstrap_secrets() {
-    local pair secret_id value_var value dc_probe dc_code gem_base gem_code
+    local pair secret_id value_var value dc_probe dc_probe_url dc_code gem_base gem_code
     local secret_pairs=("${DC_SECRET}:DC_API_KEY" "${GEMINI_SECRET}:GEMINI_API_KEY")
     # MAPS_API_KEY was read only by the removed cdc data plane. Say so
     # rather than drop it in silence and still report "Secrets written".
@@ -73,28 +73,35 @@ run_bootstrap_secrets() {
         # the logs for an hour.
         if [ "$value_var" = "DC_API_KEY" ]; then
             dc_probe="${PUBLIC_DC_URL:-https://api.datacommons.org}"
-            log_info "Checking DC_API_KEY against ${dc_probe} ..."
+            dc_probe="${dc_probe%/}"
+            dc_probe_url="${dc_probe}/mcp/v1"
+            log_info "Checking DC_API_KEY against ${dc_probe_url} ..."
             dc_code=$(curl -s --max-time 30 -o /dev/null -w "%{http_code}" \
-                -X POST "${dc_probe}/mcp" \
+                -X POST "${dc_probe_url}" \
                 -H "Content-Type: application/json" \
                 -H "Accept: application/json, text/event-stream" \
                 -H "X-API-Key: ${value}" \
                 -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"deploy","version":"1"}}}' \
-                || echo "000")
-            if [ "$dc_code" = "401" ] || [ "$dc_code" = "403" ]; then
-                log_error "DC_API_KEY was rejected by ${dc_probe} (HTTP ${dc_code}). Nothing was written."
-                case "$value" in
-                    *%) echo "  The value ends in '%'. zsh prints a reverse-video % at the end of" >&2
-                        echo "  output with no trailing newline, and copying from the terminal picks" >&2
-                        echo "  it up as a real character. Re-copy the key without it." >&2 ;;
-                    *)  echo "  Check the key at https://apikeys.datacommons.org" >&2 ;;
-                esac
-                return 1
-            elif [ "$dc_code" = "000" ]; then
-                log_warn "Could not reach ${dc_probe} to check the key; storing it unverified."
-            else
-                log_success "DC_API_KEY accepted (HTTP ${dc_code})."
-            fi
+                || true)
+            dc_code="${dc_code:-000}"
+            case "$dc_code" in
+                2??)
+                    log_success "DC_API_KEY accepted (HTTP ${dc_code})." ;;
+                401|403)
+                    log_error "DC_API_KEY was rejected by ${dc_probe_url} (HTTP ${dc_code}). Nothing was written."
+                    case "$value" in
+                        *%) echo "  The value ends in '%'. zsh prints a reverse-video % at the end of" >&2
+                            echo "  output with no trailing newline, and copying from the terminal picks" >&2
+                            echo "  it up as a real character. Re-copy the key without it." >&2 ;;
+                        *)  echo "  Check the key at https://apikeys.datacommons.org" >&2 ;;
+                    esac
+                    return 1 ;;
+                000)
+                    log_warn "Could not reach ${dc_probe_url} to check the key; storing it unverified." ;;
+                *)
+                    log_error "Unexpected response from ${dc_probe_url} (HTTP ${dc_code}). Nothing was written."
+                    return 1 ;;
+            esac
         fi
         if [ "$value_var" = "GEMINI_API_KEY" ]; then
             # Store the bare API key string in Secret Manager and verify it

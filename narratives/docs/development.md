@@ -66,9 +66,13 @@ against an already-deployed Cloud Run backend.
    endpoint:
 
    ```sh
-   MCP_SERVER_URL="https://api.datacommons.org/mcp"
+   MCP_SERVER_URL="https://api.datacommons.org/mcp/v1"
    AGENT_URL="http://localhost:5001"
    ```
+
+   The agent appends `/mcp/v1` to an `MCP_SERVER_URL` that does not include a
+   path, such as `http://127.0.0.1:8082`. To use an MCP server that serves the
+   endpoint at a different path, set the full URL.
 
 2. Build the UI once:
 

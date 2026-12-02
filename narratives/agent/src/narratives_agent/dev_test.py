@@ -62,7 +62,7 @@ def test_creates_env_local_from_example_when_missing(tmp_path: Path) -> None:
         tmp_path, {"thinking": {"discovery_level": "medium"}}
     )
     (tmp_path / ".env.local.example").write_text(
-        "MCP_SERVER_URL=https://api.datacommons.org/mcp\n"
+        "MCP_SERVER_URL=https://api.datacommons.org/mcp/v1\n"
         "GEMINI_API_KEY=example-gemini-key\n",
         encoding="utf-8",
     )
@@ -70,7 +70,9 @@ def test_creates_env_local_from_example_when_missing(tmp_path: Path) -> None:
     config_path = dev.stage_local_environment(tmp_path)
 
     assert (tmp_path / ".env.local").is_file()
-    assert os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp"
+    assert (
+        os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp/v1"
+    )
     staged = json.loads(config_path.read_text(encoding="utf-8"))
     assert staged["gemini"]["api_key"] == "example-gemini-key"
 
@@ -109,7 +111,7 @@ def test_parses_env_local_quotes_and_inline_comments(tmp_path: Path) -> None:
     (tmp_path / ".env.local").write_text(
         "# Comment line\n"
         'GEMINI_API_KEY="quoted-gemini-key" # inline comment\n'
-        "MCP_SERVER_URL='https://api.datacommons.org/mcp' # single-quoted\n"
+        "MCP_SERVER_URL='https://api.datacommons.org/mcp/v1' # single-quoted\n"
         "DC_API_KEY=unquoted-dc-key # trailing note\n"
         r'CUSTOM_QUOTED="value\"with\"escaped" # comment after escaped quotes'
         "\n",
@@ -118,7 +120,9 @@ def test_parses_env_local_quotes_and_inline_comments(tmp_path: Path) -> None:
 
     config_path = dev.stage_local_environment(tmp_path)
 
-    assert os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp"
+    assert (
+        os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp/v1"
+    )
     assert os.environ.get("DC_API_KEY") == "unquoted-dc-key"
     assert os.environ.get("CUSTOM_QUOTED") == 'value"with"escaped'
     staged = json.loads(config_path.read_text(encoding="utf-8"))
@@ -139,7 +143,7 @@ def test_shell_environment_overrides_env_local(
     _write_baseline_checkout(tmp_path, {})
     (tmp_path / ".env.local").write_text(
         "GEMINI_API_KEY=dotenv-gemini-key\n"
-        "MCP_SERVER_URL=https://api.datacommons.org/mcp\n"
+        "MCP_SERVER_URL=https://api.datacommons.org/mcp/v1\n"
         "DC_API_KEY=dotenv-dc-key\n",
         encoding="utf-8",
     )
