@@ -144,7 +144,7 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
   time.
 - `schemas/` — JSON Schemas and example configuration files.
 - `Dockerfile` — multi-stage container build (React UI builder + Python
-  runtime).
+  dependency builder + Alpine Python runtime).
 - `scripts/` — local non-container staging of `ui/dist/` into `agent/static/`
   and `defaults/` into `agent/defaults/` (`stage_static.mjs`).
 - `.env.local.example` — template for local `.env.local` development settings.

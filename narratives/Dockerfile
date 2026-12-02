@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Multi-stage build for the Narratives application image, compiling the React
-# SPA in Stage 1 and packaging it alongside the FastAPI backend in Stage 2.
+# Multi-stage build for the Narratives application image: compiling the React
+# SPA in Stage 1, installing Python dependencies in Stage 2, and packaging only
+# the runtime artifacts onto an Alpine base in Stage 3.
 #
 # Build from the `narratives/` directory:
 #   docker buildx build --platform linux/amd64 .
@@ -36,20 +37,42 @@ RUN pnpm install --frozen-lockfile
 COPY ui/ ./ui/
 RUN pnpm -C ui build
 
-# Force linux/amd64 architecture — Cloud Run rejects arm64 silently with a
-# "failed to find supported architecture" startup error.
+# Shared Alpine Python base for both the dependency builder and runtime stages
+# so the virtualenv ABI and interpreter version cannot drift. Force linux/amd64
+# — Cloud Run rejects arm64 silently with a "failed to find supported
+# architecture" startup error.
 # hadolint ignore=DL3029
-FROM --platform=linux/amd64 python:3.14-slim
+FROM --platform=linux/amd64 python:3.14.10-alpine3.24 AS python-base
+
+# Install Python dependencies in a dedicated builder stage so `uv` does not
+# ship in the runtime image.
+FROM python-base AS agent-builder
 
 # uv resolves and installs from uv.lock, so the image gets exactly the versions
 # committed to the repository. Pinned to a uv release rather than :latest, so
 # rebuilding an old commit still uses the uv that produced its lockfile.
 COPY --from=ghcr.io/astral-sh/uv:0.10.2 /uv /usr/local/bin/uv
 
+ENV UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    UV_PYTHON_DOWNLOADS=never
+
+WORKDIR /app
+
+# Dependencies first, without the project itself, so editing application code
+# does not invalidate this layer. `--no-build` fails fast if a future
+# dependency update lacks a prebuilt musllinux wheel (this stage carries no C
+# or Rust toolchain).
+COPY agent/pyproject.toml agent/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project --no-build
+
+COPY agent/src/ ./src/
+RUN uv sync --frozen --no-dev --no-editable
+
+FROM python-base AS runtime
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    UV_LINK_MODE=copy \
-    UV_NO_CACHE=1 \
     AGENT_ROOT=/app \
     PATH="/app/.venv/bin:$PATH" \
     AGENT_PORT=5001 \
@@ -58,27 +81,26 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# System deps: tzdata is needed for ZoneInfo on slim images, and
-# ca-certificates for HTTPS. Package versions are left unpinned because Debian
-# slim repositories drop superseded versions across point releases.
-# hadolint ignore=DL3008
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# Upgrade Alpine-managed packages on uncached builds (such as Cloud Build) to
+# pick up security fixes released after the base snapshot (for example,
+# libssl3 and zlib). Bundled C libraries in CPython or wheels (such as
+# libexpat, cryptography's OpenSSL, and grpcio's BoringSSL) are updated via
+# base image and uv.lock bumps instead.
+# System deps: tzdata is needed for ZoneInfo on minimal images, and
+# ca-certificates for HTTPS. Package versions are left unpinned because Alpine
+# repositories drop superseded revisions across security updates.
+# hadolint ignore=DL3018
+RUN apk upgrade --no-cache \
+    && apk add --no-cache tzdata ca-certificates
 
 # Run the application as a non-root user while keeping `/app` owned by root.
-RUN groupadd -g 10001 appuser \
-    && useradd -u 10001 -g appuser -m -s /sbin/nologin appuser
+# UID/GID 10001 matches the GKE Helm deployment's containerSecurityContext.
+RUN addgroup -g 10001 appuser \
+    && adduser -D -u 10001 -G appuser -s /sbin/nologin appuser
 
-# Dependencies first, without the project itself, so editing application code
-# does not invalidate this layer.
-COPY agent/pyproject.toml agent/uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
-
-COPY agent/src/ ./src/
-RUN uv sync --frozen --no-dev
-
-# Copy the compiled SPA from Stage 1 (`static/`) and fallback configuration (`defaults/`).
+# Copy the pre-built virtualenv from Stage 2, the compiled SPA from Stage 1
+# (`static/`), and fallback configuration (`defaults/`).
+COPY --from=agent-builder /app/.venv ./.venv
 COPY --from=ui-builder /build/ui/dist ./static/
 COPY defaults/ ./defaults/
 
