@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import os
 import calendar
-from datetime import datetime, timedelta
+import logging
+import os
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from google.cloud import monitoring_v3
 from google.cloud import bigquery
@@ -23,7 +24,12 @@ PROJECT_ID = os.environ.get("PROJECT_ID", "datcom-ci")
 BQ_DATASET = os.environ.get("BQ_DATASET", "oncall_health")
 BQ_TABLE = os.environ.get("BQ_TABLE", "raw_metrics")
 
-def backfill(start_days_ago=1, end_days_ago=51):
+def backfill(start_days_ago: int = 1, end_days_ago: int = 51) -> None:
+    """Re-ingests raw_metrics for each day in [start_days_ago, end_days_ago].
+
+    Inserts rows without checking for existing ones; callers must pick only
+    missing days to avoid duplicates.
+    """
     monitoring_client = monitoring_v3.MetricServiceClient()
     bq_client = bigquery.Client(project=PROJECT_ID)
     project_name = f"projects/{PROJECT_ID}"
@@ -35,13 +41,13 @@ def backfill(start_days_ago=1, end_days_ago=51):
         {"counts": 'metric.type="apigee.googleapis.com/proxyv2/request_count"', "latency": 'metric.type="apigee.googleapis.com/proxyv2/total_response_time"', "service_label": "proxy", "prefix": "apigee"}
     ]
 
-    print(f"Starting backfill from {start_days_ago} days ago to {end_days_ago} days ago...")
+    logging.info("Starting backfill from %d to %d days ago", start_days_ago, end_days_ago)
     
     # Loop continuously backwards in time
     for days_ago in range(start_days_ago, end_days_ago + 1):
-        target_date_obj = datetime.utcnow().date() - timedelta(days=days_ago)
+        target_date_obj = datetime.now(timezone.utc).date() - timedelta(days=days_ago)
         target_date_str = target_date_obj.strftime('%Y-%m-%d')
-        print(f"\nProcessing: {target_date_str}...")
+        logging.info("Processing %s", target_date_str)
 
         start_dt = datetime(target_date_obj.year, target_date_obj.month, target_date_obj.day, 0, 0, 0)
         end_dt = start_dt + timedelta(days=1)
@@ -72,11 +78,13 @@ def backfill(start_days_ago=1, end_days_ago=51):
                             metrics_by_service[service_name]["error_4xx_requests"] += val
                         pid = result.resource.labels.get("project_id")
                         if source['prefix'] == 'endpoints' and '.endpoints.' in raw_name:
-                            try: pid = raw_name.split('.endpoints.')[1].split('.cloud.goog')[0]
-                            except: pass
+                            try:
+                                pid = raw_name.split('.endpoints.')[1].split('.cloud.goog')[0]
+                            except IndexError:
+                                logging.warning("Could not parse project from %s", raw_name)
                         if pid: metrics_by_service[service_name]["project_id"] = pid
-            except Exception as e:
-                pass # Skip silently
+            except Exception as e:  # pylint: disable=broad-except
+                logging.warning("%s %s: skipping counts for %s: %s", target_date_str, source['prefix'], source['counts'], e)
 
             p50_agg = monitoring_v3.Aggregation(alignment_period={"seconds": 86400}, per_series_aligner=monitoring_v3.Aggregation.Aligner.ALIGN_PERCENTILE_50, cross_series_reducer=monitoring_v3.Aggregation.Reducer.REDUCE_PERCENTILE_50, group_by_fields=[f"resource.labels.{source['service_label']}"])
             try:
@@ -89,8 +97,8 @@ def backfill(start_days_ago=1, end_days_ago=51):
                         val = result.points[0].value.double_value
                         if source['prefix'] == 'endpoints': val *= 1000.0
                         metrics_by_service[service_name]["p50_ms"] = val
-            except Exception:
-                pass
+            except Exception as e:  # pylint: disable=broad-except
+                logging.warning("%s %s: skipping P50 latency: %s", target_date_str, source['prefix'], e)
 
             p95_agg = monitoring_v3.Aggregation(alignment_period={"seconds": 86400}, per_series_aligner=monitoring_v3.Aggregation.Aligner.ALIGN_PERCENTILE_95, cross_series_reducer=monitoring_v3.Aggregation.Reducer.REDUCE_PERCENTILE_95, group_by_fields=[f"resource.labels.{source['service_label']}"])
             try:
@@ -103,8 +111,8 @@ def backfill(start_days_ago=1, end_days_ago=51):
                         val = result.points[0].value.double_value
                         if source['prefix'] == 'endpoints': val *= 1000.0
                         metrics_by_service[service_name]["p95_ms"] = val
-            except Exception:
-                pass
+            except Exception as e:  # pylint: disable=broad-except
+                logging.warning("%s %s: skipping P95 latency: %s", target_date_str, source['prefix'], e)
 
         # Push exactly this iteration's metrics to BQ
         metrics_data = []
@@ -115,7 +123,7 @@ def backfill(start_days_ago=1, end_days_ago=51):
                 availability = (agg["total_requests"] - agg["error_5xx_requests"]) / agg["total_requests"]
                 
             metrics_data.append({
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
                 "target_date": target_date_str,
                 "project_id": agg["project_id"],
                 "service_name": service,
@@ -133,12 +141,13 @@ def backfill(start_days_ago=1, end_days_ago=51):
             table_id = f"{bq_client.project}.{BQ_DATASET}.{BQ_TABLE}"
             errors = bq_client.insert_rows_json(table_id, metrics_data)
             if errors:
-                print(f"  -> Error inserting to BQ: {errors}")
+                logging.error("%s: error inserting to BigQuery: %s", target_date_str, errors)
             else:
-                print(f"  -> Pushed {len(metrics_data)} rows.")
+                logging.info("%s: pushed %d rows", target_date_str, len(metrics_data))
         else:
-            print("  -> No traffic found.")
+            logging.info("%s: no traffic found", target_date_str)
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     # Query specific date range (1 day ago to 42 days ago)
     backfill(2, 42)

@@ -26,7 +26,7 @@
 //     --message-transforms-file=smt/cloud_builds_scrub.yaml
 function scrub(message, metadata) {
   message.data = message.data
-    .replace(/"substitutions"\s*:\s*\{(?:\s*"(?:[^"\\]|\\.)*"\s*:\s*"(?:[^"\\]|\\.)*"\s*,?)*\s*\}/g, '"substitutions":{}')
+    .replace(/"substitutions"\s*:\s*\{\s*(?:"(?:[^"\\]|\\.)*"\s*:\s*"(?:[^"\\]|\\.)*"(?:\s*,\s*"(?:[^"\\]|\\.)*"\s*:\s*"(?:[^"\\]|\\.)*")*)?\s*\}/g, '"substitutions":{}')
     .replace(/AIza[0-9A-Za-z_\-]{35}/g, 'REDACTED_API_KEY');
   return message;
 }

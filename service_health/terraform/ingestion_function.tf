@@ -22,9 +22,11 @@ data "archive_file" "function_source" {
 
 # Stores the zip in GCS
 resource "google_storage_bucket" "function_code" {
-  name          = "${var.hub_project_id}-ingestion-code"
-  location      = var.region
-  force_destroy = true
+  name                        = "${var.hub_project_id}-ingestion-code"
+  location                    = var.region
+  force_destroy               = true
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 }
 
 resource "google_storage_bucket_object" "code_zip" {

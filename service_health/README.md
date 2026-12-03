@@ -163,7 +163,9 @@ PROJECT_ID=datcom-ci python3 tools/backfill.py
 
 Known gaps and planned work; this list is the "more to come".
 
-* **Scoring model.** Category weights and thresholds are provisional. The
+* **Scoring model.** Category weights and thresholds are provisional.
+  Observability divides 10 checks by 8 (the two pipeline-only checks are extra
+  credit) and caps at 100; per-archetype denominators would be more precise. The
   "log health" component is a placeholder constant (1.0); no log signal is
   ingested yet. A future version may use log-based metrics read through the
   existing metrics scope.
@@ -175,13 +177,13 @@ Known gaps and planned work; this list is the "more to come".
 * **Noise.** The Apigee latency metric returns 404 daily and is skipped.
 * **Ingestion hygiene.** Make ingestion idempotent per `target_date` so
   retries and manual runs do not duplicate rows; make `backfill.py` take
-  arguments.
+  arguments. In `ingestion/main.py`, switch `print` to `logging` (configured so
+  INFO lines still reach Cloud Logging), replace `datetime.utcnow()`, and add
+  type hints.
 * **Event scrubbing.** A Pub/Sub single message transform (`smt/`) strips
   build `substitutions` and API keys at ingest. It is applied with `gcloud`
   today; manage it in Terraform after a provider upgrade.
-* **Repository follow-ups.** License headers on `ingestion/` and `sql/`,
-  pinned Python dependencies, and uniform bucket-level access on the function
-  source bucket.
+* **Repository follow-ups.** Pinned Python dependencies.
 * **On-call signals.** Paging, alert, and bug data are out of scope today.
 
 ## History

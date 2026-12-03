@@ -34,7 +34,7 @@ WITH base_metrics AS (
     COUNTIF(d.is_rollback = TRUE AND DATE_DIFF(CURRENT_DATE(), DATE(d.publish_time), DAY) <= 30) AS total_rollbacks_30d,
     
     -- Cold Start Fix: The denominator scales linearly from 1 (March 2026) up to 6 months max
-    LEAST(6, DATE_DIFF(CURRENT_DATE(), DATE '2026-03-01', MONTH) + 1) AS valid_months_denominator
+    GREATEST(1, LEAST(6, DATE_DIFF(CURRENT_DATE(), DATE '2026-03-01', MONTH) + 1)) AS valid_months_denominator
 
   FROM `${hub_project_id}.${dataset_id}.service_performance_scores` r
   LEFT JOIN `${hub_project_id}.${dataset_id}.deployment_events_raw` d
