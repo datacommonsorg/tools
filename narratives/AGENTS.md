@@ -141,10 +141,11 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
     - `secret_manager.py`: reads secrets from Google Cloud Secret Manager,
       caches results, and provides test resets.
     - `settings.py` — every environment variable the agent reads (`Settings`).
-    - `token_budget.py`: optional in-memory per-instance daily Gemini token
-      budget (`DAILY_TOKEN_BUDGET_PER_INSTANCE`), backed by a monotonic rolling
-      24-hour ring buffer of 1-minute slots with per-window debounced
-      warning/exhausted telemetry events.
+    - `token_budget.py`: optional in-memory per-instance daily and hourly
+      Gemini token budgets (`DAILY_TOKEN_BUDGET_PER_INSTANCE` over a rolling
+      24-hour window and `HOURLY_TOKEN_BUDGET_PER_INSTANCE` over a rolling
+      1-hour window), backed by monotonic ring buffers of 1-minute slots with
+      independent per-window debounced warning/exhausted telemetry events.
 - `defaults/` — baseline `theme.json`, `agent-config.json`, and `prompts/`.
 - `config/` — instance-specific overrides layered over `defaults/` at deploy
   time.

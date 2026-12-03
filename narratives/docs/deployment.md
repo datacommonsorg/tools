@@ -502,8 +502,8 @@ or a `chat.enabled` that is not a JSON boolean (for example `"false"` or `0`),
 is logged as an error and disables chat.
 
 While chat is enabled, the server also sends `chat.unavailable_message`,
-without a retry button, when an instance's daily Gemini token budget is
-exhausted or when a turn's query permanently cannot be screened
+without a retry button, when an instance's daily or hourly Gemini token budget
+is exhausted or when a turn's query permanently cannot be screened
 (`reason: "model_armor_unavailable"` or `"classifier_unavailable"`, see
 [Monitoring](#monitoring)). If you set a time-specific maintenance notice in
 `chat.unavailable_message` or `UNAVAILABLE_MESSAGE` while disabling chat, reset
@@ -560,98 +560,129 @@ since Vite does not read them. `/healthz` and `/agent/health` keep answering
   An `ENABLE_CHAT` value that the deployment always sets, such as `true`, takes
   precedence over `chat.enabled` in `agent-config.json`.
 
-### Daily Gemini token budget (optional)
+### Gemini token budgets (optional)
 
-Set `DAILY_TOKEN_BUDGET_PER_INSTANCE` to a positive integer to cap the total
-Gemini tokens (`total_token_count`, including prompt, output, and thinking
-tokens) that each agent instance may spend over a rolling 24-hour window
-(tracked with a monotonic clock in 1,440 one-minute slots, covering 23h59m to
-24h00m). When the variable is unset or blank, budget enforcement is disabled. A
-zero, negative, or non-integer value fails startup validation so a
-misconfigured deployment does not start unguarded.
+Set `DAILY_TOKEN_BUDGET_PER_INSTANCE` and/or `HOURLY_TOKEN_BUDGET_PER_INSTANCE`
+to positive integers to cap the total Gemini tokens (`total_token_count`,
+including prompt, output, and thinking tokens) that each agent instance may
+spend over rolling monotonic windows:
 
-Once an instance reaches or exceeds its daily limit, `POST /agent/chat/stream`
-immediately ends new turns with a non-retryable terminal error frame
-(`reason: "daily_token_budget_exhausted"`, `is_retryable: false`) carrying the
-effective `chat.unavailable_message` (or `UNAVAILABLE_MESSAGE`), before calling
-Model Armor, Gemini, or MCP. `/healthz` and `/agent/health` keep answering
-`200`. In a multi-replica environment, an exhausted instance still receives
-routed requests and returns this error even while sibling replicas still have
-tokens remaining in their window; uneven errors are expected under per-instance
-tracking until global token tracking is introduced.
+- `DAILY_TOKEN_BUDGET_PER_INSTANCE`: rolling 24-hour window (1,440 one-minute
+  slots, covering 23h59m to 24h00m).
+- `HOURLY_TOKEN_BUDGET_PER_INSTANCE`: rolling 1-hour window (60 one-minute
+  slots, covering 59m to 60m).
+
+Each variable can be enabled independently; leaving a variable unset or blank
+disables that window. A zero (`=0`), negative, or non-integer value fails
+startup validation so a misconfigured deployment does not start unguarded.
+Setting `HOURLY_TOKEN_BUDGET_PER_INSTANCE` greater than or equal to
+`DAILY_TOKEN_BUDGET_PER_INSTANCE` is accepted (non-fatal so emergency
+single-variable reductions of the daily cap cannot crash-loop pods) and emits a
+startup `WARNING`: pre-turn refusal is shadowed by the daily cap, while
+`hourly_token_budget` threshold telemetry still emits.
+
+Both windows are evaluated together, so hourly usage is always a subset of
+daily usage across slot boundaries. Pre-turn checks run in strict order:
+`chat_disabled` takes precedence over `daily_token_budget_exhausted`, which
+takes precedence over `hourly_token_budget_exhausted`. Once an instance reaches
+or exceeds an active cap, `POST /agent/chat/stream` immediately ends new turns
+with a non-retryable terminal error frame
+(`reason: "daily_token_budget_exhausted"` or `"hourly_token_budget_exhausted"`,
+`is_retryable: false`) carrying the effective `chat.unavailable_message` (or
+`UNAVAILABLE_MESSAGE`), before calling Model Armor, Gemini, or MCP. `/healthz`
+and `/agent/health` keep answering `200`. In a multi-replica environment, an
+exhausted instance still receives routed requests and returns this error even
+while sibling replicas still have tokens remaining in their windows; uneven
+errors are expected under per-instance tracking until global or per-user
+tracking is introduced.
 
 Turns already in flight finish and record tokens from their completed Gemini
-calls in `finally`. Because the SDK reports token counts only on the final
-chunk of a streamed call or after a non-streaming call returns, tokens from
-streams canceled by client disconnect before the final chunk or from timed-out
-model calls are not added to the instance's counter even though Gemini or
-Vertex AI may bill them. The `chat_turn` record of a turn counts its
-discovery and synthesis calls that were cut off in this way in
+calls in `finally` against every active window. Because the SDK reports token
+counts only on the final chunk of a streamed call or after a non-streaming call
+returns, tokens from streams canceled by client disconnect before the final
+chunk or from timed-out model calls are not added to the instance's counters
+even though Gemini or Vertex AI may bill them. The `chat_turn` record of a turn
+counts its discovery and synthesis calls that were cut off in this way in
 `tokens.interrupted_stream_calls` (see
 [The `chat_turn` record](#the-chat_turn-record)). Capacity recovers gradually
-as 1-minute slots age out of the rolling 24-hour window.
+as 1-minute slots age out of each rolling window.
+
+> [!WARNING]
+> Updating environment variables on Cloud Run (`gcloud run services update`
+> rolling out a new revision) or GKE (`kubectl set env` triggering a rolling
+> pod restart) resets **both** the daily and hourly rolling counters and their
+> threshold cooldown timers to `0`. Do not rely on lowering a budget variable
+> to halt active runaway spend on either platform; set `ENABLE_CHAT=false`
+> instead.
 
 - **Cloud Run:**
 
   ```sh
-  # Set a per-instance daily token cap
+  # Set or adjust per-instance caps in a single revision (either variable may be
+  # passed alone; `=0` fails startup)
   gcloud run services update <instance>-app --region=<region> \
-    --update-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE=<tokens>
+    --update-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE=<daily>,HOURLY_TOKEN_BUDGET_PER_INSTANCE=<hourly>
 
-  # Disable token-budget enforcement
+  # Disable token-budget enforcement (either variable may be passed alone)
   gcloud run services update <instance>-app --region=<region> \
-    --remove-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE
+    --remove-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE,HOURLY_TOKEN_BUDGET_PER_INSTANCE
   ```
 
   `deploy/terraform-custom-datacommons/modules/main.tf` manages container `env`
   without `ignore_changes` and does not yet include
-  `DAILY_TOKEN_BUDGET_PER_INSTANCE`. Until it is wired through
-  `config/instance.env` and Terraform, the next `./deploy.sh` run (including
-  `--agent-only` or `--infra-only`) drops an out-of-band value and leaves the
-  service uncapped.
+  `DAILY_TOKEN_BUDGET_PER_INSTANCE` or `HOURLY_TOKEN_BUDGET_PER_INSTANCE`.
+  Until they are wired through `config/instance.env` and Terraform, the next
+  `./deploy.sh` run (including `--agent-only` or `--infra-only`) drops
+  out-of-band values and leaves the service uncapped.
 
 - **GKE (`datacommons-website`):**
 
   ```sh
-  # Set or adjust the per-instance cap immediately (restarts pods)
-  kubectl set env deployment/website-agentic-apps -n website \
-    -c discover DAILY_TOKEN_BUDGET_PER_INSTANCE=<tokens>
+  # Set or adjust per-instance caps (`=0` fails startup; restarts pods)
+  kubectl set env deployment/website-agentic-apps -n website -c discover \
+    DAILY_TOKEN_BUDGET_PER_INSTANCE=<daily> \
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE=<hourly>
 
   # Disable token-budget enforcement
-  kubectl set env deployment/website-agentic-apps -n website \
-    -c discover DAILY_TOKEN_BUDGET_PER_INSTANCE-
+  kubectl set env deployment/website-agentic-apps -n website -c discover \
+    DAILY_TOKEN_BUDGET_PER_INSTANCE- \
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE-
   ```
 
   Out-of-band `kubectl set env` changes are overwritten on subsequent Cloud
-  Deploy releases unless the budget is configured in the environment's
+  Deploy releases unless the budgets are configured in the environment's
   `datacommons-website` Helm values.
 
 - **Sizing across replicas and Cloud Run scale-to-zero:** Counters live in
   process memory (one Uvicorn worker per container). For fixed-replica GKE
-  deployments, set the per-instance cap to `global daily cap / replicas`; pod
-  restarts, rollouts, or changing the variable via `kubectl set env` reset each
-  restarted instance's rolling window and threshold cooldown timers to zero. On
-  Cloud Run, where `app_min_instances` defaults to `0` and the service scales
-  down and starts fresh containers at zero repeatedly over a day, the cap bounds
-  tokens per container instance lifetime (at most one rolling 24-hour window)
-  rather than total daily service spend. Pair this cap with a project-level
-  Vertex AI token alert or quota to bound total daily spend, and use
-  `ENABLE_CHAT=false` for an immediate stop across all instances.
-- **Model and thinking-level changes:** Because the budget counts tokens rather
-  than dollars, re-size `DAILY_TOKEN_BUDGET_PER_INSTANCE` (and any project-level
-  Vertex AI alert threshold) whenever changing Gemini models or raising thinking
-  levels in `agent-config.json`.
-- **Threshold telemetry:** Each instance emits a structured
-  `daily_token_budget` JSON record (`schema_version` 2) to stdout at 80% usage
-  (`state: "warning"`, severity `WARNING`) and at 100% (`state: "exhausted"`,
-  severity `ERROR`), debounced independently per rolling 24-hour window (each
-  state re-arms once its emitting 1-minute slot expires; restarts and rollouts
-  reset cooldown timers to zero), suitable for Cloud Logging alerts (see
-  [The `daily_token_budget` record](#the-daily_token_budget-record)).
-- **Startup logging:** At startup, the server writes one application `INFO`
-  log entry stating the active per-instance daily limit (or noting that
-  token-budget enforcement is disabled). This is separate from the structured
-  `daily_token_budget` JSON records above.
+  deployments, set each per-instance cap to `global cap / replicas`; pod
+  restarts, rollouts, or changing either variable via `kubectl set env` reset
+  both rolling windows and threshold cooldown timers to zero. On Cloud Run,
+  where `app_min_instances` defaults to `0` and the service scales down and
+  starts fresh containers at zero repeatedly over a day, each cap bounds tokens
+  per container instance lifetime (at most one rolling window) rather than
+  total service spend. Pair these caps with a project-level Vertex AI token
+  alert or quota to bound total spend, and use `ENABLE_CHAT=false` for an
+  immediate stop across all instances.
+- **Model and thinking-level changes:** Because the budgets count tokens rather
+  than dollars, re-size `DAILY_TOKEN_BUDGET_PER_INSTANCE`,
+  `HOURLY_TOKEN_BUDGET_PER_INSTANCE`, and any project-level Vertex AI alert
+  threshold whenever changing Gemini models or raising thinking levels in
+  `agent-config.json`.
+- **Threshold telemetry:** Each instance emits structured `daily_token_budget`
+  (`schema_version` 2) and `hourly_token_budget` (`schema_version` 1) JSON
+  records to stdout at 80% usage (`state: "warning"`, severity `WARNING`) and
+  at 100% (`state: "exhausted"`, severity `ERROR`), debounced independently per
+  rolling window (each state re-arms once its emitting 1-minute slot expires;
+  restarts and rollouts reset cooldown timers to zero), suitable for Cloud
+  Logging alerts (see [Token budget records](#token-budget-records)).
+- **Startup logging:** At startup, the server writes one application `INFO` log
+  entry stating the active per-instance daily and/or hourly limits (or noting
+  that both variables are unset or blank and enforcement is disabled). When
+  both caps are set and `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is greater than or
+  equal to `DAILY_TOKEN_BUDGET_PER_INSTANCE`, startup also writes a non-fatal
+  `WARNING` entry naming both variables and their values. These entries are
+  separate from the structured threshold records above.
 
 ### Screening prompts with Google Cloud Model Armor (optional)
 
@@ -875,15 +906,16 @@ jsonPayload.event="chat_turn" AND jsonPayload.outcome_reason=("model_armor_unava
 
 For further diagnostics, inspect the Cloud Run service logs. The server
 writes structured JSON entries to stdout, each on one line. The `chat_turn`,
-`transcript_rejected`, and `daily_token_budget` records start with the keys
-`severity`, `message`, `event`, and `schema_version`. `event` names the kind of
-entry. `schema_version` changes when a key of that entry is renamed or removed,
-or when the type or the meaning of a key changes. Adding a key does not change
-it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
-`daily_token_budget` records (`schema_version` 2; `state: "warning"` at 80% and
-`state: "exhausted"` at 100%, debounced independently per rolling 24-hour
-window, described in
-[Daily Gemini token budget](#daily-gemini-token-budget-optional)).
+`transcript_rejected`, `daily_token_budget`, and `hourly_token_budget` records
+start with the keys `severity`, `message`, `event`, and `schema_version`.
+`event` names the kind of entry. `schema_version` changes when a key of that
+entry is renamed or removed, or when the type or the meaning of a key changes.
+Adding a key does not change it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
+`HOURLY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
+`daily_token_budget` (`schema_version` 2) and/or `hourly_token_budget`
+(`schema_version` 1) records (`state: "warning"` at 80% and
+`state: "exhausted"` at 100%, debounced independently per rolling window,
+described in [Gemini token budgets](#gemini-token-budgets-optional)).
 
 Structured records and spans do not hold conversation text. They never hold
 the user's query, the answer, the model's thoughts, tool arguments, tool
@@ -933,9 +965,9 @@ either way.
 The server writes one `chat_turn` record (`schema_version` 2) when a chat
 turn ends. It writes the record for turns that complete, turns that it
 refuses, turns that fail, turns that the client cancels, and turns that end
-because chat is disabled or the instance's daily token budget is exhausted.
-Every record has every key. A value that does not apply is `null`, `false`,
-`0`, or an empty list.
+because chat is disabled or an instance's daily or hourly token budget is
+exhausted. Every record has every key. A value that does not apply is `null`,
+`false`, `0`, or an empty list.
 
 | Key | Type | Value |
 | :--- | :--- | :--- |
@@ -1002,14 +1034,14 @@ More detail on some keys:
   `error`, or `canceled` (the client disconnected before the turn
   finished).
 - **`outcome_reason`:** On a `refused` turn, the reason is `adversarial`,
-  `off_domain`, `safety_blocked`, `chat_disabled`, or
-  `daily_token_budget_exhausted`. On an `error` turn, it is the `reason` of
-  the turn's `terminal` event, such as `mcp_timeout`,
-  `model_armor_unavailable`, or `classifier_unavailable` (see
+  `off_domain`, `safety_blocked`, `chat_disabled`,
+  `daily_token_budget_exhausted`, or `hourly_token_budget_exhausted`. On an
+  `error` turn, it is the `reason` of the turn's `terminal` event, such as
+  `mcp_timeout`, `model_armor_unavailable`, or `classifier_unavailable` (see
   [Monitoring](#monitoring)).
-- **`refusal_stage`:** The value is `availability` (chat is disabled or the
-  instance's daily token budget is exhausted, so the turn did not run any
-  phase), `classify`, `discovery`, or `synthesis`.
+- **`refusal_stage`:** The value is `availability` (chat is disabled or an
+  instance's daily or hourly token budget is exhausted, so the turn did not run
+  any phase), `classify`, `discovery`, or `synthesis`.
 - **`has_data`:** On a `complete` turn, `has_data` says whether the server
   wrote the answer from data. A turn that fails or is refused after its
   analysis can also have `has_data` set to `true`.
@@ -1229,29 +1261,38 @@ starts after turn 0 without a summary), `non_contiguous_turns`,
 include the conversation ID or any other value from the request, because a
 rejected request does not have a verified conversation ID.
 
-#### The `daily_token_budget` record
+#### Token budget records
 
-When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes a
-`daily_token_budget` record (`schema_version` 2) when cumulative usage in its
-rolling 24-hour window (`86400` seconds, tracked in 1,440 one-minute monotonic
-slots) is at or above 80% (`warning`) or 100% (`exhausted`) of the cap. Records
-emit only when a turn records positive tokens, so continuous exhaustion across a
-cooldown boundary does not re-emit until capacity frees and a new turn completes
-(`chat_turn` records reflect active refused turns). Each state is debounced
-independently for 1,440 slots and re-arms once its emitting slot expires; pod
-restarts and rollouts reset both the rolling window and threshold cooldown
-timers to zero:
+When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is
+configured, each instance writes a structured threshold record when cumulative
+usage in that rolling window (tracked in one-minute monotonic slots) is at or
+above 80% (`warning`) or 100% (`exhausted`) of the cap. Records emit only when
+a turn records positive tokens, so continuous exhaustion across a cooldown
+boundary does not re-emit until capacity frees and a new turn records positive
+tokens (`chat_turn` records reflect active refused turns). Each state is
+debounced independently for one full window of slots and re-arms once its
+emitting slot expires; pod restarts and rollouts reset both the rolling windows
+and threshold cooldown timers to zero.
+
+Both records share the same keys:
 
 | Key | Type | Value |
 | :--- | :--- | :--- |
 | `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
-| `message` | string | `daily token budget <state>` |
-| `event` | string | `daily_token_budget` |
-| `schema_version` | integer | `2` |
+| `message` | string | `<daily\|hourly> token budget <state>` |
+| `event` | string | `daily_token_budget` or `hourly_token_budget` |
+| `schema_version` | integer | `2` (daily) or `1` (hourly) |
 | `state` | string | `warning` or `exhausted` |
 | `used_tokens` | integer | Cumulative Gemini tokens in the active window |
-| `limit_tokens` | integer | Configured per-instance daily token cap |
-| `window_seconds` | integer | Rolling window duration in seconds (`86400`) |
+| `limit_tokens` | integer | Configured per-instance cap for the window |
+| `window_seconds` | integer | Rolling window duration in seconds |
+
+Values that differ between the two windows:
+
+| Window | Environment variable | `event` | `schema_version` | `window_seconds` | Slots |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Daily (24h) | `DAILY_TOKEN_BUDGET_PER_INSTANCE` | `daily_token_budget` | `2` | `86400` | `1440` |
+| Hourly (1h) | `HOURLY_TOKEN_BUDGET_PER_INSTANCE` | `hourly_token_budget` | `1` | `3600` | `60` |
 
 #### The turn span
 

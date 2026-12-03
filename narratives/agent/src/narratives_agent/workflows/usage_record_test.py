@@ -3943,7 +3943,7 @@ def _make_largest_turn(
         monkeypatch,
         record,
         TerminalState.ERROR,
-        ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+        max(ErrorType, key=len),
         seconds=999_999.99925,
     )
     return record
@@ -4076,7 +4076,7 @@ def test_the_part_of_a_line_outside_the_lists_is_far_below_the_limit(
     #   key, so the counts have nine to eleven digits, the six scripts and
     #   the reason codes are the longest literals, and the build SHA has
     #   256 characters.
-    # Expectation: The line is 2,249 bytes long, which is less than a
+    # Expectation: The line is 2,250 bytes long, which is less than a
     #   quarter of `MAX_RECORD_LINE_BYTES` (14,336).
     record = _make_largest_turn(
         monkeypatch,
@@ -4104,5 +4104,5 @@ def test_the_part_of_a_line_outside_the_lists_is_far_below_the_limit(
 
     assert len(fixed_part.phase_durations) == len(TURN_PHASES)
     assert len(fixed_part.scripts) == 6
-    assert _measure_line(fixed_part) == 2_249
+    assert _measure_line(fixed_part) == 2_250
     assert _measure_line(fixed_part) < MAX_RECORD_LINE_BYTES // 4

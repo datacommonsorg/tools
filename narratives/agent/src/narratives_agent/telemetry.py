@@ -31,10 +31,11 @@ google-genai instrumentations and from `TurnTelemetry`. Spans are serialized by
 instrumentation that records a URL, a client address, or message text cannot
 leak it regardless of its own configuration. The second stream consists of
 structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
-and `daily_token_budget` records, each a frozen dataclass extending
-`StructuredRecord` and serialized by `serialize_record_json`. A third stream,
-the application log entries, is written by `logging_setup.py`, which also
-holds the stdout line handler and the line size limit that this module uses.
+`daily_token_budget`, and `hourly_token_budget` records, each a frozen
+dataclass extending `StructuredRecord` and serialized by
+`serialize_record_json`. A third stream, the application log entries, is
+written by `logging_setup.py`, which also holds the stdout line handler and the
+line size limit that this module uses.
 
 Content capture on the google-genai instrumentation is also switched off at
 its source by `configure_telemetry`, so message text is never collected in
@@ -196,6 +197,7 @@ class ErrorType(StrEnum):
     CLASSIFIER_UNAVAILABLE = "classifier_unavailable"
     CONFIG_MISSING = "config_missing"
     DAILY_TOKEN_BUDGET_EXHAUSTED = "daily_token_budget_exhausted"
+    HOURLY_TOKEN_BUDGET_EXHAUSTED = "hourly_token_budget_exhausted"
     INTERNAL_ERROR = "internal_error"
     MCP_EMPTY_RESPONSE = "mcp_empty_response"
     MCP_MODEL_ERROR = "mcp_model_error"

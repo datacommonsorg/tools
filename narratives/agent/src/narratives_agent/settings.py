@@ -57,8 +57,9 @@ ENABLE_CHAT_ENV = "ENABLE_CHAT"
 UNAVAILABLE_TITLE_ENV = "UNAVAILABLE_TITLE"
 UNAVAILABLE_MESSAGE_ENV = "UNAVAILABLE_MESSAGE"
 
-# Environment variable name of the optional per-instance daily Gemini token cap.
+# Environment variable names of the optional per-instance Gemini token caps.
 DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV = "DAILY_TOKEN_BUDGET_PER_INSTANCE"
+HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV = "HOURLY_TOKEN_BUDGET_PER_INSTANCE"
 
 # Environment variable name of the debug report mode override.
 DEBUG_REPORT_ENV = "DEBUG_REPORT"
@@ -406,15 +407,22 @@ class Settings(BaseSettings):
     unavailable_title: str = ""
 
     # When set, overrides `chat.unavailable_message` in agent-config.json,
-    # the message returned when chat is disabled, an instance's daily Gemini
-    # token budget is exhausted, or a turn's query permanently cannot be
-    # screened.
+    # the message returned when chat is disabled, an instance's daily or
+    # hourly Gemini token budget is exhausted, or a turn's query permanently
+    # cannot be screened.
     unavailable_message: str = ""
 
     # Optional per-instance daily Gemini token limit over a rolling 24-hour
-    # window (1-minute monotonic slots). When unset, token-budget enforcement
-    # is disabled.
+    # window (1-minute monotonic slots). When unset, daily token-budget
+    # enforcement is disabled.
     daily_token_budget_per_instance: PositiveInt | None = None
+
+    # Optional per-instance hourly Gemini token limit over a rolling 1-hour
+    # window (1-minute monotonic slots). When unset, hourly token-budget
+    # enforcement is disabled. Values at or above the daily cap are accepted
+    # (logged as a warning at startup) so emergency single-variable reductions
+    # of the daily cap cannot crash-loop pods.
+    hourly_token_budget_per_instance: PositiveInt | None = None
 
     # When set, overrides `debug.report` in agent-config.json in either
     # direction; unset leaves `debug.report` in effect. The mode controls

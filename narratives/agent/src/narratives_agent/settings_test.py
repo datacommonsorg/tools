@@ -41,9 +41,10 @@ Verifies that `Settings`:
 13. Defaults `recaptcha_session_site_key` and `recaptcha_checkbox_site_key` to
     empty strings, treating blank values as unset and stripping surrounding
     whitespace.
-14. Defaults `daily_token_budget_per_instance` to `None`, parses positive
-    integers with surrounding whitespace stripped, and rejects zero, negative,
-    or non-integer values.
+14. Defaults `daily_token_budget_per_instance` and
+    `hourly_token_budget_per_instance` to `None`, parses positive integers with
+    surrounding whitespace stripped, rejects zero, negative, or non-integer
+    values, and accepts `hourly >= daily` without raising.
 15. Defaults `log_format` to "json", normalizes "json" and "text"
     case-insensitively, and rejects any other value.
 """
@@ -62,6 +63,7 @@ from narratives_agent.settings import (
     DEFAULT_WEB_COMPONENT_API_ROOT,
     DEFAULT_WEB_COMPONENT_URL,
     ENABLE_CHAT_ENV,
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     LOG_FORMAT_ENV,
     MIN_SECRET_BYTES,
     RECAPTCHA_CHECKBOX_SITE_KEY_ENV,
@@ -803,6 +805,21 @@ def test_web_component_api_root_rejects_more_than_an_origin(
         _read_settings(monkeypatch, {DC_WEB_COMPONENT_API_ROOT_ENV: raw})
 
 
+_TOKEN_BUDGET_PARAMS = (
+    pytest.param(
+        DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+        "daily_token_budget_per_instance",
+        id="daily",
+    ),
+    pytest.param(
+        HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+        "hourly_token_budget_per_instance",
+        id="hourly",
+    ),
+)
+
+
+@pytest.mark.parametrize(("env_name", "field_name"), _TOKEN_BUDGET_PARAMS)
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -813,19 +830,25 @@ def test_web_component_api_root_rejects_more_than_an_origin(
         pytest.param(" 50000 \n", 50000, id="padded-int"),
     ],
 )
-def test_daily_token_budget_is_none_when_unset_and_parses_positive_int(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: int | None
+def test_token_budget_is_none_when_unset_and_parses_positive_int(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    field_name: str,
+    raw: str | None,
+    expected: int | None,
 ) -> None:
-    # Test: Default and parsing of `DAILY_TOKEN_BUDGET_PER_INSTANCE`.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is unset, blank, or set to a
+    # Test: Default and parsing of daily and hourly token-budget settings.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is unset, blank, or set to a
     #   positive integer with optional surrounding whitespace.
     # Expectation: Unset and blank yield `None` (enforcement disabled); valid
     #   positive integers are stripped and parsed as `int`.
-    env = {} if raw is None else {DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV: raw}
+    env = {} if raw is None else {env_name: raw}
     settings = _read_settings(monkeypatch, env)
-    assert settings.daily_token_budget_per_instance == expected
+    assert getattr(settings, field_name) == expected
 
 
+@pytest.mark.parametrize(("env_name", "field_name"), _TOKEN_BUDGET_PARAMS)
 @pytest.mark.parametrize(
     "raw",
     [
@@ -837,16 +860,48 @@ def test_daily_token_budget_is_none_when_unset_and_parses_positive_int(
         pytest.param("true", id="boolean"),
     ],
 )
-def test_invalid_daily_token_budget_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, raw: str
+def test_invalid_token_budget_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    field_name: str,
+    raw: str,
 ) -> None:
-    # Test: Validation of invalid `DAILY_TOKEN_BUDGET_PER_INSTANCE` values.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is set to zero, a negative
-    #   integer, or a non-integer string.
+    # Test: Validation of invalid daily and hourly token-budget values.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is set to zero, a negative integer,
+    #   or a non-integer string.
     # Expectation: Reading settings raises `ValidationError` naming the field
     #   so a misconfigured pod fails fast at startup.
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, raw)
-    with pytest.raises(
-        ValidationError, match="daily_token_budget_per_instance"
-    ):
-        Settings()
+    with pytest.raises(ValidationError, match=field_name):
+        _read_settings(monkeypatch, {env_name: raw})
+
+
+@pytest.mark.parametrize(
+    ("daily_raw", "hourly_raw", "expected_daily", "expected_hourly"),
+    [
+        pytest.param("1000", "1000", 1000, 1000, id="equal"),
+        pytest.param("1000", "2500", 1000, 2500, id="hourly-greater"),
+    ],
+)
+def test_hourly_token_budget_at_or_above_daily_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    daily_raw: str,
+    hourly_raw: str,
+    expected_daily: int,
+    expected_hourly: int,
+) -> None:
+    # Test: Non-fatal acceptance when `hourly >= daily`.
+    # Situation: Both `DAILY_TOKEN_BUDGET_PER_INSTANCE` and
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` are set, with the hourly cap equal
+    #   to or above the daily cap (as in an emergency single-var reduction of
+    #   the daily cap).
+    # Expectation: `Settings()` parses both without raising `ValidationError`.
+    settings = _read_settings(
+        monkeypatch,
+        {
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV: daily_raw,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV: hourly_raw,
+        },
+    )
+    assert settings.daily_token_budget_per_instance == expected_daily
+    assert settings.hourly_token_budget_per_instance == expected_hourly

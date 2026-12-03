@@ -60,10 +60,10 @@ DEFAULT_THINKING_LEVEL = types.ThinkingLevel.MEDIUM
 # `schemas/agent-config.schema.json` declares for the key.
 DEFAULT_UNAVAILABLE_TITLE = "High demand right now"
 
-# Message returned when chat is disabled, an instance's daily Gemini token
-# budget is exhausted, or a turn's query permanently cannot be screened, and
-# `chat.unavailable_message` is absent, blank, or not a string. It matches the
-# `"default"` that `schemas/agent-config.schema.json` declares for the key.
+# Message returned when chat is disabled, an instance's daily or hourly Gemini
+# token budget is exhausted, or a turn's query permanently cannot be screened,
+# and `chat.unavailable_message` is absent, blank, or not a string. It matches
+# the `"default"` that `schemas/agent-config.schema.json` declares for the key.
 DEFAULT_UNAVAILABLE_MESSAGE = (
     "Due to high traffic, this feature is temporarily paused. Capacity is "
     "being scaled to restore service as quickly as possible. Please try "
@@ -229,8 +229,9 @@ class ChatConfig:
     `enabled` set to `False` ends every chat turn with a `chat_disabled`
     error carrying `unavailable_message`, and the HTML shell stamps
     `unavailable_title` and `unavailable_message` for the unavailable view.
-    The same message is returned when an instance's daily Gemini token budget
-    is exhausted or when a turn's query permanently cannot be screened.
+    The same message is returned when an instance's daily or hourly Gemini
+    token budget is exhausted or when a turn's query permanently cannot be
+    screened.
     `get_chat_config` in `config.py` applies the environment overrides to
     these values.
     """
