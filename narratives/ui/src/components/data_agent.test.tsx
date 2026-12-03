@@ -40,7 +40,7 @@ import {
   type ChatSessionContextValue,
 } from '@/src/hooks/chat_session_context';
 import { resetDebugModeCacheForTests } from '@/src/hooks/use_debug_mode';
-import { CHAT_DISABLED_REASON, type ChatTurn } from '@/src/hooks/use_sse_chat';
+import type { ChatTurn } from '@/src/hooks/use_sse_chat';
 import { parseServerDebugReport } from '@/src/types/debug_report';
 
 class NoopResizeObserver {
@@ -256,19 +256,26 @@ describe('DataAgent error turns', () => {
     expect(screen.queryByRole('button', { name: RETRY_LABEL })).toBeNull();
   });
 
-  it('renders the links of a chat-disabled error', () => {
-    // Test: A turn ended because chat is disabled.
-    // Situation: The error is the configured unavailable message, with a
-    //            Markdown link, and the terminal reason is `chat_disabled`.
-    // Expectation: The notice shows the message text with a link in place of
-    //              the Markdown.
+  it.each([
+    'chat_disabled',
+    'daily_token_budget_exhausted',
+    'hourly_token_budget_exhausted',
+    'model_armor_unavailable',
+    'classifier_unavailable',
+  ])('renders Markdown links for non-retryable %j errors', (terminalReason) => {
+    // Test: A turn ended with an operator-configured unavailable message.
+    // Situation: The turn is non-retryable, its error contains a Markdown
+    //            link, and `terminalReason` is one of the reasons that emits
+    //            `chat.unavailable_message`.
+    // Expectation: The notice renders the message text with a clickable link
+    //              in place of the Markdown syntax and no retry button.
     renderTurns([
       {
         ...buildErrorTurn(
           'Paused. Explore [other tools](https://datacommons.org).',
           false,
         ),
-        terminalReason: CHAT_DISABLED_REASON,
+        terminalReason,
       },
     ]);
 
@@ -278,18 +285,41 @@ describe('DataAgent error turns', () => {
     expect(
       screen.getByRole('link', { name: 'other tools' }).getAttribute('href'),
     ).toBe('https://datacommons.org');
+    expect(screen.queryByRole('button', { name: RETRY_LABEL })).toBeNull();
   });
 
-  it('renders the Markdown of other errors as text', () => {
-    // Test: An error message that is not the chat-disabled message.
-    // Situation: The error echoes Markdown link syntax, as an error quoting
-    //            the user's question can.
-    // Expectation: The message renders verbatim, with no link.
+  it.each([
+    { terminalReason: undefined, isRetryable: false },
+    { terminalReason: 'chat_disabled', isRetryable: undefined },
+    { terminalReason: 'config_missing', isRetryable: false },
+    { terminalReason: 'internal_error', isRetryable: true },
+    { terminalReason: 'chat_disabled', isRetryable: true },
+    { terminalReason: 'daily_token_budget_exhausted', isRetryable: true },
+    { terminalReason: 'hourly_token_budget_exhausted', isRetryable: true },
+    { terminalReason: 'model_armor_unavailable', isRetryable: true },
+    { terminalReason: 'classifier_unavailable', isRetryable: true },
+  ] as const)('renders Markdown as plain text when terminalReason=$terminalReason and isRetryable=$isRetryable', ({
+    terminalReason,
+    isRetryable,
+  }) => {
+    // Test: An error turn that does not carry `chat.unavailable_message`.
+    // Situation: The error contains Markdown link syntax and arrives with a
+    //            non-allowlisted reason, a retryable flag, or omitted
+    //            `isRetryable`.
+    // Expectation: The message renders verbatim with no `<a>` link element.
     const message = 'The topic "[x](https://example.com)" is out of scope.';
-    renderTurns([buildErrorTurn(message, false)]);
+    renderTurns([
+      {
+        ...buildErrorTurn(message, false),
+        isRetryable,
+        terminalReason,
+      },
+    ]);
 
     const notice = screen.getByTestId('turn-error-notice');
-    expect(notice.textContent).toBe(message);
+    expect(notice.textContent).toBe(
+      isRetryable ? `${message} ${RETRY_LABEL}` : message,
+    );
     expect(notice.querySelector('a')).toBeNull();
   });
 

@@ -564,10 +564,11 @@ since Vite does not read them. `/healthz` and `/agent/health` keep answering
 
 Set `DAILY_TOKEN_BUDGET_PER_INSTANCE` to a positive integer to cap the total
 Gemini tokens (`total_token_count`, including prompt, output, and thinking
-tokens) that each agent instance may spend per UTC calendar day. When the
-variable is unset or blank, budget enforcement is disabled. A zero, negative,
-or non-integer value fails startup validation so a misconfigured deployment
-does not start unguarded.
+tokens) that each agent instance may spend over a rolling 24-hour window
+(tracked with a monotonic clock in 1,440 one-minute slots, covering 23h59m to
+24h00m). When the variable is unset or blank, budget enforcement is disabled. A
+zero, negative, or non-integer value fails startup validation so a
+misconfigured deployment does not start unguarded.
 
 Once an instance reaches or exceeds its daily limit, `POST /agent/chat/stream`
 immediately ends new turns with a non-retryable terminal error frame
@@ -576,7 +577,7 @@ effective `chat.unavailable_message` (or `UNAVAILABLE_MESSAGE`), before calling
 Model Armor, Gemini, or MCP. `/healthz` and `/agent/health` keep answering
 `200`. In a multi-replica environment, an exhausted instance still receives
 routed requests and returns this error even while sibling replicas still have
-tokens remaining for the day; uneven errors are expected under per-instance
+tokens remaining in their window; uneven errors are expected under per-instance
 tracking until global token tracking is introduced.
 
 Turns already in flight finish and record tokens from their completed Gemini
@@ -587,8 +588,8 @@ model calls are not added to the instance's counter even though Gemini or
 Vertex AI may bill them. The `chat_turn` record of a turn counts its
 discovery and synthesis calls that were cut off in this way in
 `tokens.interrupted_stream_calls` (see
-[The `chat_turn` record](#the-chat_turn-record)). Counters reset
-automatically when the UTC date advances.
+[The `chat_turn` record](#the-chat_turn-record)). Capacity recovers gradually
+as 1-minute slots age out of the rolling 24-hour window.
 
 - **Cloud Run:**
 
@@ -629,21 +630,28 @@ automatically when the UTC date advances.
   process memory (one Uvicorn worker per container). For fixed-replica GKE
   deployments, set the per-instance cap to `global daily cap / replicas`; pod
   restarts, rollouts, or changing the variable via `kubectl set env` reset each
-  restarted instance's counter to zero for the current UTC day. On Cloud Run,
-  where `app_min_instances` defaults to `0` and the service scales down and
-  starts fresh containers at zero repeatedly over a day, the cap bounds tokens
-  per container instance lifetime (at most one UTC day) rather than total daily
-  service spend. Pair this cap with a project-level Vertex AI token alert or
-  quota to bound total daily spend, and use `ENABLE_CHAT=false` for an
-  immediate stop across all instances.
+  restarted instance's rolling window and threshold cooldown timers to zero. On
+  Cloud Run, where `app_min_instances` defaults to `0` and the service scales
+  down and starts fresh containers at zero repeatedly over a day, the cap bounds
+  tokens per container instance lifetime (at most one rolling 24-hour window)
+  rather than total daily service spend. Pair this cap with a project-level
+  Vertex AI token alert or quota to bound total daily spend, and use
+  `ENABLE_CHAT=false` for an immediate stop across all instances.
 - **Model and thinking-level changes:** Because the budget counts tokens rather
   than dollars, re-size `DAILY_TOKEN_BUDGET_PER_INSTANCE` (and any project-level
   Vertex AI alert threshold) whenever changing Gemini models or raising thinking
   levels in `agent-config.json`.
-- **Threshold telemetry:** Each instance emits at most one structured
-  `daily_token_budget` JSON record to stdout at 80% usage (`state: "warning"`,
-  severity `WARNING`) and one at 100% (`state: "exhausted"`, severity `ERROR`)
-  per UTC day, suitable for Cloud Logging alerts.
+- **Threshold telemetry:** Each instance emits a structured
+  `daily_token_budget` JSON record (`schema_version` 2) to stdout at 80% usage
+  (`state: "warning"`, severity `WARNING`) and at 100% (`state: "exhausted"`,
+  severity `ERROR`), debounced independently per rolling 24-hour window (each
+  state re-arms once its emitting 1-minute slot expires; restarts and rollouts
+  reset cooldown timers to zero), suitable for Cloud Logging alerts (see
+  [The `daily_token_budget` record](#the-daily_token_budget-record)).
+- **Startup logging:** At startup, the server writes one application `INFO`
+  log entry stating the active per-instance daily limit (or noting that
+  token-budget enforcement is disabled). This is separate from the structured
+  `daily_token_budget` JSON records above.
 
 ### Screening prompts with Google Cloud Model Armor (optional)
 
@@ -866,24 +874,25 @@ jsonPayload.event="chat_turn" AND jsonPayload.outcome_reason=("model_armor_unava
 ### Inspecting Cloud Run logs
 
 For further diagnostics, inspect the Cloud Run service logs. The server
-writes structured JSON entries to stdout, each on one line. The `chat_turn`
-and `transcript_rejected` records start with the keys `severity`, `message`,
-`event`, and `schema_version`. `event` names the kind of entry.
-`schema_version` changes when a key of that entry is renamed or removed, or
-when the type or the meaning of a key changes. Adding a key does not change
-it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance also
-writes `daily_token_budget` JSON entries (`state: "warning"` at 80% and
-`state: "exhausted"` at 100%, once each per UTC day, described in
+writes structured JSON entries to stdout, each on one line. The `chat_turn`,
+`transcript_rejected`, and `daily_token_budget` records start with the keys
+`severity`, `message`, `event`, and `schema_version`. `event` names the kind of
+entry. `schema_version` changes when a key of that entry is renamed or removed,
+or when the type or the meaning of a key changes. Adding a key does not change
+it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
+`daily_token_budget` records (`schema_version` 2; `state: "warning"` at 80% and
+`state: "exhausted"` at 100%, debounced independently per rolling 24-hour
+window, described in
 [Daily Gemini token budget](#daily-gemini-token-budget-optional)).
 
-The entries do not contain text from the conversation. The server never logs
+Structured records and spans do not hold conversation text. They never hold
 the user's query, the answer, the model's thoughts, tool arguments, tool
 results, chart titles, or the display names of variables, places, or sources.
 Every string in an entry is a code that the server defines, an identifier that
-the server creates, a configured model name, the build SHA, the ID of an
-analysis step (`s1`, `s2`, and so on), or a verified Data Commons identifier
-(DCID), facet ID, place type, or observation date from a fetched table that
-returned rows.
+the server creates, a configured model name, the build SHA, a validated Vertex
+AI traffic-tier code, the ID of an analysis step (`s1`, `s2`, and so on), or a
+verified Data Commons identifier (DCID), facet ID, place type, or observation
+date from a fetched table that returned rows.
 
 A container runtime splits a line that is longer than 16 KiB across multiple
 log entries, and Cloud Logging cannot parse a split line as one JSON entry.
@@ -894,6 +903,30 @@ and names the shortened lists in `truncated_lists` (see the note on
 2 KiB at most, so the limit holds for every turn. If a structured record of
 another kind is longer than 14 KiB, the server writes it anyway and logs a
 warning with the name of the record and the size of the line.
+
+#### Application log entries
+
+The server writes each application log record, and each record of Uvicorn's
+error and access logs, to stdout as one JSON entry with these keys:
+
+| Key | Present | Value |
+| :--- | :--- | :--- |
+| `severity` | Always | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+| `message` | Always | The formatted log message |
+| `logger` | Always | Name of the logger, such as `narratives_agent.config` |
+| `stack_trace` | With an exception | The traceback, ending with the exception |
+| `is_entry_truncated` | Only when `true` | The server shortened the entry |
+
+An entry longer than 14 KiB loses the start of its `stack_trace` and then the
+end of its `message`, and it has `is_entry_truncated`. That key is separate
+from `is_truncated` in a `chat_turn` record, which says that the search for
+data stopped at a limit. Unlike a structured record, an entry can hold
+request data: an access log `message` holds the client address and the
+request path with its query string, and a `stack_trace` holds exception
+messages. With `LOG_FORMAT=text` instead of the default `json`, the server
+writes these records as plain text, mostly to stderr, and Cloud Logging does
+not read a level from them. Structured records and spans are JSON on stdout
+either way.
 
 #### The `chat_turn` record
 
@@ -1006,29 +1039,36 @@ More detail on some keys:
   `is_nested` is `true` for `processing`, because its time is also counted
   in `discovery`. Leave the nested items out of a sum of the durations.
 - **`tokens` and `token_calls`:** `tokens` holds `prompt_token_count`,
-  `candidates_token_count`, `thoughts_token_count`, `total_token_count`,
-  `call_count`, and `interrupted_stream_calls`. `call_count` is the number
-  of model calls that reported token counts. A call reported token counts
-  when its response held at least one of the four counts, including a count
-  of `0`. `token_calls` has one item for each of those calls, unless the
-  server shortened the list (see `truncated_lists`). Each item of
-  `token_calls` has `role` (`classify`, `discovery`, `synthesis`,
-  `follow_up`, or `compaction`), `model`, `round_number` (the discovery
-  round, or `null` outside discovery), and the same four token counts.
-  `interrupted_stream_calls` is the number of discovery and synthesis calls
-  that stopped before their end and before any token counts had arrived.
-  Gemini reports the token counts of such a streamed call on the last chunk
-  of the stream, so a call that is cut off does not have counts, and Gemini
-  may still bill it. On Vertex AI, each earlier chunk carries usage
-  metadata without any of the four counts, and the server does not read
-  that as reported counts. A call counts when its stream fails after the
-  first chunk, and when the server stops reading it: a chunk does not
-  arrive within the synthesis timeout, the search for data reaches its time
-  limit, or the client disconnects. A request that fails before its first
-  chunk does not count. A call is counted either in `token_calls` or in
-  `interrupted_stream_calls`, and the token totals do not include the calls
-  that were cut off. The `classify`, `follow_up`, and `compaction` calls are
-  not streamed, so the server does not count them here when they time out.
+  `cached_content_token_count`, `candidates_token_count`,
+  `thoughts_token_count`, `tool_use_prompt_token_count`, `total_token_count`,
+  `call_count`, and `interrupted_stream_calls`. `prompt_token_count` already
+  includes `cached_content_token_count`. `total_token_count` is forwarded
+  verbatim from Gemini rather than computed by the server, and as reported by
+  Gemini it equals the sum of `prompt_token_count`, `candidates_token_count`,
+  `thoughts_token_count`, and `tool_use_prompt_token_count`. `call_count` is
+  the number of model calls that reported token counts. A call reported token
+  held at least one of the six counts, including a count of `0`. `token_calls`
+  has one item for each of those calls, unless the server shortened the list
+  (see `truncated_lists`). Each item of `token_calls` has `role` (`classify`,
+  `discovery`, `synthesis`, `follow_up`, or `compaction`), `model`,
+  `round_number` (the discovery round, or `null` outside discovery), the same
+  six token counts, and `traffic_type` (the Vertex AI request traffic tier such
+  as `ON_DEMAND` or `PROVISIONED_THROUGHPUT`, or `null` when unavailable,
+  unspecified, or outside Vertex AI). `interrupted_stream_calls` is the number
+  of discovery and synthesis calls that stopped before their end and before any
+  token counts had arrived. Gemini reports the token counts of such a streamed
+  call on the last chunk of the stream, so a call that is cut off does not have
+  counts, and Gemini may still bill it. On Vertex AI, each earlier chunk can
+  carry usage metadata with `traffic_type` and without any of the six counts,
+  and the server does not treat `traffic_type` alone as reported token counts.
+  A call counts when its stream fails after the first chunk, and when the
+  server stops reading it: a chunk does not arrive within the synthesis
+  timeout, the search for data reaches its time limit, or the client
+  disconnects. A request that fails before its first chunk does not count. A
+  call is counted either in `token_calls` or in `interrupted_stream_calls`, and
+  the token totals do not include the calls that were cut off. The `classify`,
+  `follow_up`, and `compaction` calls are not streamed, so the server does not
+  count them here when they time out.
 - **`tool_call_count` and `tool_call_counts`:** `tool_call_counts` has one
   item for each pair of a tool and an actor that occurred, with `tool`,
   `actor`, and `count`, sorted by tool name and then by actor. `actor` is
@@ -1189,6 +1229,30 @@ starts after turn 0 without a summary), `non_contiguous_turns`,
 include the conversation ID or any other value from the request, because a
 rejected request does not have a verified conversation ID.
 
+#### The `daily_token_budget` record
+
+When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes a
+`daily_token_budget` record (`schema_version` 2) when cumulative usage in its
+rolling 24-hour window (`86400` seconds, tracked in 1,440 one-minute monotonic
+slots) is at or above 80% (`warning`) or 100% (`exhausted`) of the cap. Records
+emit only when a turn records positive tokens, so continuous exhaustion across a
+cooldown boundary does not re-emit until capacity frees and a new turn completes
+(`chat_turn` records reflect active refused turns). Each state is debounced
+independently for 1,440 slots and re-arms once its emitting slot expires; pod
+restarts and rollouts reset both the rolling window and threshold cooldown
+timers to zero:
+
+| Key | Type | Value |
+| :--- | :--- | :--- |
+| `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
+| `message` | string | `daily token budget <state>` |
+| `event` | string | `daily_token_budget` |
+| `schema_version` | integer | `2` |
+| `state` | string | `warning` or `exhausted` |
+| `used_tokens` | integer | Cumulative Gemini tokens in the active window |
+| `limit_tokens` | integer | Configured per-instance daily token cap |
+| `window_seconds` | integer | Rolling window duration in seconds (`86400`) |
+
 #### The turn span
 
 The turn span (`narratives.turn`) carries some of the same fields as
@@ -1196,11 +1260,17 @@ attributes: `narratives.terminal_state`, `narratives.pattern`,
 `narratives.scripts`, `narratives.tables_fetched`,
 `narratives.total_rows_fetched`, `narratives.processing_retries`,
 `narratives.charts_emitted`, `narratives.charts_rejected`,
-`narratives.title_outcome`, `narratives.tool_call_count`, and
-`narratives.tool_names`. `narratives.tool_call_count` is the number of tool
-calls by the model and by the server, as `tool_call_count` in the record,
-and `narratives.tool_names` lists each tool name once, sorted. The span does
-not say which actor made a call. The span does not carry the turn ID. It
-shares a trace ID with the HTTP request span, and a load balancer log can
-hold that trace ID next to the client's address. With the turn ID on the
-span, someone could join a `chat_turn` record to a client address.
+`narratives.title_outcome`, `narratives.tool_call_count`,
+`narratives.tool_names`, and seven `narratives.tokens.*` attributes
+(`prompt_token_count`, `cached_content_token_count`, `candidates_token_count`,
+`thoughts_token_count`, `tool_use_prompt_token_count`, `total_token_count`, and
+`interrupted_stream_calls`). `narratives.tool_call_count` is the number of tool
+calls by the model and by the server, as `tool_call_count` in the record, and
+`narratives.tool_names` lists each tool name once, sorted. The span does not
+say which actor made a call. Gemini call spans exported by the `google-genai`
+instrumentation also pass through `gen_ai.usage.cache_read.input_tokens` and
+`gen_ai.usage.reasoning.output_tokens` alongside the other allowlisted `gen_ai`
+usage attributes. The span does not carry the turn ID. It shares a trace ID
+with the HTTP request span, and a load balancer log can hold that trace ID next
+to the client's address. With the turn ID on the span, someone could join a
+`chat_turn` record to a client address.

@@ -161,15 +161,18 @@ def should_emit_debug_report(
 
 @dataclass(frozen=True, kw_only=True)
 class DebugTokenCall:
-    """Token counts from a single model call within a turn."""
+    """Token counts and traffic tier from a single model call within a turn."""
 
     phase: str
     model: str
     round_number: int | None
     prompt_token_count: int
+    cached_content_token_count: int
     candidates_token_count: int
     thoughts_token_count: int
+    tool_use_prompt_token_count: int
     total_token_count: int
+    traffic_type: str | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -177,9 +180,12 @@ class DebugTokenUsage:
     """Aggregated token usage and per-call token breakdown for a turn."""
 
     prompt_token_count: int
+    cached_content_token_count: int
     candidates_token_count: int
     thoughts_token_count: int
+    tool_use_prompt_token_count: int
     total_token_count: int
+    interrupted_stream_calls: int
     calls: tuple[DebugTokenCall, ...]
 
 
@@ -414,18 +420,34 @@ class DebugReport:
             "title_outcome": self.title_outcome.value,
             "tokens": {
                 "prompt_token_count": self.tokens.prompt_token_count,
+                "cached_content_token_count": (
+                    self.tokens.cached_content_token_count
+                ),
                 "candidates_token_count": self.tokens.candidates_token_count,
                 "thoughts_token_count": self.tokens.thoughts_token_count,
+                "tool_use_prompt_token_count": (
+                    self.tokens.tool_use_prompt_token_count
+                ),
                 "total_token_count": self.tokens.total_token_count,
+                "interrupted_stream_calls": (
+                    self.tokens.interrupted_stream_calls
+                ),
                 "calls": [
                     {
                         "phase": call.phase,
                         "model": call.model,
                         "round": call.round_number,
                         "prompt_token_count": call.prompt_token_count,
+                        "cached_content_token_count": (
+                            call.cached_content_token_count
+                        ),
                         "candidates_token_count": call.candidates_token_count,
                         "thoughts_token_count": call.thoughts_token_count,
+                        "tool_use_prompt_token_count": (
+                            call.tool_use_prompt_token_count
+                        ),
                         "total_token_count": call.total_token_count,
+                        "traffic_type": call.traffic_type,
                     }
                     for call in self.tokens.calls
                 ],
@@ -730,18 +752,26 @@ def build_debug_report(
 
     tokens = DebugTokenUsage(
         prompt_token_count=telemetry.tokens.prompt_token_count,
+        cached_content_token_count=telemetry.tokens.cached_content_token_count,
         candidates_token_count=telemetry.tokens.candidates_token_count,
         thoughts_token_count=telemetry.tokens.thoughts_token_count,
+        tool_use_prompt_token_count=(
+            telemetry.tokens.tool_use_prompt_token_count
+        ),
         total_token_count=telemetry.tokens.total_token_count,
+        interrupted_stream_calls=telemetry.tokens.interrupted_stream_calls,
         calls=tuple(
             DebugTokenCall(
                 phase=call.role.value,
                 model=call.model,
                 round_number=call.round_number,
                 prompt_token_count=call.counts.prompt,
+                cached_content_token_count=call.counts.cached_content,
                 candidates_token_count=call.counts.candidates,
                 thoughts_token_count=call.counts.thoughts,
+                tool_use_prompt_token_count=call.counts.tool_use_prompt,
                 total_token_count=call.counts.total,
+                traffic_type=call.traffic_type,
             )
             for call in telemetry.tokens.calls
         ),

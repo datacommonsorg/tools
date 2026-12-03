@@ -30,10 +30,11 @@ google-genai instrumentations and from `TurnTelemetry`. Spans are serialized by
 `format_span`, which keeps only allowlisted attribute keys so that an
 instrumentation that records a URL, a client address, or message text cannot
 leak it regardless of its own configuration. The second stream consists of
-structured JSON records written to stdout: `chat_turn` and
-`transcript_rejected` records (frozen dataclasses extending `StructuredRecord`
-and serialized by `serialize_record_json`), and daily token budget threshold
-transitions (`record_budget_event`).
+structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
+and `daily_token_budget` records, each a frozen dataclass extending
+`StructuredRecord` and serialized by `serialize_record_json`. A third stream,
+the application log entries, is written by `logging_setup.py`, which also
+holds the stdout line handler and the line size limit that this module uses.
 
 Content capture on the google-genai instrumentation is also switched off at
 its source by `configure_telemetry`, so message text is never collected in
@@ -43,7 +44,7 @@ the first place.
 import json
 import logging
 import os
-import sys
+import re
 import time
 import uuid
 from collections import Counter
@@ -79,7 +80,12 @@ from opentelemetry.util.types import AnyValue
 from narratives_agent.analytics.metrics import ScriptName
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini.schemas import QueryPattern
-from narratives_agent.json_value import JsonObject, json_safe
+from narratives_agent.json_value import json_safe
+from narratives_agent.logging_setup import (
+    MAX_RECORD_LINE_BYTES,
+    StdoutLineHandler,
+    write_stdout_line,
+)
 
 SERVICE_NAME = "narratives-agent"
 
@@ -120,10 +126,40 @@ TOOL_NAMES: frozenset[ToolName] = frozenset(get_args(ToolName.__value__))
 # asked for the call, and `server` when the server made the call on its own.
 type ToolActor = Literal["model", "server"]
 
-# `MAX_RECORD_LINE_BYTES` is the size that one structured line must stay
-# under. Container runtimes split a stdout line at 16 KiB, and Cloud Logging
-# cannot parse a split line as one JSON entry.
-MAX_RECORD_LINE_BYTES = 14 * 1024
+# Vertex AI traffic tier codes (such as `ON_DEMAND` or
+# `PROVISIONED_THROUGHPUT`) are uppercase ASCII enum tokens bounded in length
+# so untrusted upstream strings cannot enter structured logs.
+MAX_TRAFFIC_TYPE_CHARS = 64
+_TRAFFIC_TYPE_PATTERN = re.compile(
+    rf"^[A-Z][A-Z0-9_]{{0,{MAX_TRAFFIC_TYPE_CHARS - 1}}}$"
+)
+_UNSPECIFIED_TRAFFIC_TYPE = "TRAFFIC_TYPE_UNSPECIFIED"
+
+
+def normalize_traffic_type(value: str | None) -> str | None:
+    """Normalizes and validates a Vertex AI traffic tier string.
+
+    Args:
+        value: The raw traffic tier string, or `None`.
+
+    Returns:
+        The stripped uppercase ASCII enum token when valid and specified, or
+        `None` when `value` is `None`, contains non-ASCII characters, is empty,
+        equals `TRAFFIC_TYPE_UNSPECIFIED`, exceeds `MAX_TRAFFIC_TYPE_CHARS`, or
+        is not an uppercase ASCII identifier starting with a letter and
+        containing only letters, digits, and underscores.
+    """
+    if value is None or not value.isascii():
+        return None
+    normalized = value.strip().upper()
+    if (
+        normalized == _UNSPECIFIED_TRAFFIC_TYPE
+        or len(normalized) > MAX_TRAFFIC_TYPE_CHARS
+        or _TRAFFIC_TYPE_PATTERN.fullmatch(normalized) is None
+    ):
+        return None
+    return normalized
+
 
 type Severity = Literal["INFO", "WARNING", "ERROR"]
 
@@ -172,13 +208,6 @@ class ErrorType(StrEnum):
     SYNTHESIS_STREAM_ERROR = "synthesis_stream_error"
 
 
-class BudgetEventState(StrEnum):
-    """Threshold states reported by `daily_token_budget` telemetry records."""
-
-    WARNING = "warning"
-    EXHAUSTED = "exhausted"
-
-
 # `_ALLOWED_SPAN_ATTRIBUTES` lists the span attributes permitted to leave the
 # process. `format_span` drops all other attributes, including URLs, query
 # strings, client and peer addresses, user agents, and any message or tool
@@ -192,8 +221,10 @@ _ALLOWED_SPAN_ATTRIBUTES = frozenset(
         "gen_ai.response.finish_reasons",
         "gen_ai.response.model",
         "gen_ai.system",
+        "gen_ai.usage.cache_read.input_tokens",
         "gen_ai.usage.input_tokens",
         "gen_ai.usage.output_tokens",
+        "gen_ai.usage.reasoning.output_tokens",
         "http.method",
         "http.request.method",
         "http.response.status_code",
@@ -283,21 +314,6 @@ def format_span(span: ReadableSpan) -> str:
     return json.dumps(record, default=str) + "\n"
 
 
-def _write_stdout_line(line: str) -> None:
-    """Writes `line` to the current `sys.stdout`.
-
-    `sys.stdout` is looked up on every write rather than bound once, because
-    the span exporter runs on a background thread for the life of the
-    process and the stream it was handed may since have been replaced (as a
-    test runner does) or closed.
-
-    Args:
-        line: The text line to write and flush to stdout.
-    """
-    sys.stdout.write(line)
-    sys.stdout.flush()
-
-
 class _StdoutSpanExporter(SpanExporter):
     """Exports spans to stdout as content-free JSON lines."""
 
@@ -311,25 +327,8 @@ class _StdoutSpanExporter(SpanExporter):
             `SpanExportResult.SUCCESS` after writing every span.
         """
         for span in spans:
-            _write_stdout_line(format_span(span))
+            write_stdout_line(format_span(span))
         return SpanExportResult.SUCCESS
-
-
-class _StdoutLineHandler(logging.Handler):
-    """Writes each log record's bare message as one stdout line."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        """Writes the record's message followed by a newline.
-
-        Args:
-            record: The log record to write.
-        """
-        try:
-            _write_stdout_line(record.getMessage() + "\n")
-        # A logging handler must not propagate exceptions to the caller; this
-        # mirrors `logging.StreamHandler.emit`.
-        except Exception:
-            self.handleError(record)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -426,7 +425,7 @@ def configure_telemetry() -> None:
         return
     _disable_genai_content_capture()
 
-    _turn_logger.addHandler(_StdoutLineHandler())
+    _turn_logger.addHandler(StdoutLineHandler())
     _turn_logger.setLevel(logging.INFO)
 
     provider = TracerProvider(
@@ -481,17 +480,25 @@ def instrument_app(
 class TokenCounts:
     """Holds the token counts of one Gemini call.
 
+    `prompt` already includes `cached_content`. `total` is forwarded verbatim
+    from Gemini rather than computed by the server, and as reported by Gemini
+    it equals `prompt + candidates + thoughts + tool_use_prompt`.
+
     Attributes:
-        prompt: The input prompt token count.
+        prompt: The input prompt token count, including cached tokens.
         candidates: The candidate output token count.
         thoughts: The reasoning thought token count.
         total: The total token count reported for the call.
+        cached_content: The portion of `prompt` served from cache.
+        tool_use_prompt: The token count for tool-use prompts.
     """
 
     prompt: int
     candidates: int
     thoughts: int
     total: int
+    cached_content: int = 0
+    tool_use_prompt: int = 0
 
 
 @dataclass(frozen=True)
@@ -501,15 +508,26 @@ class TokenCallRecord:
     Attributes:
         role: The role that the call ran in.
         model: The model name that answered the call.
-        round_number: 1-based discovery round number, or None for non-round
+        round_number: 1-based discovery round number, or `None` for non-round
             calls.
         counts: The token counts reported for the call.
+        traffic_type: The normalized Vertex AI request traffic tier (for
+            example, `"ON_DEMAND"`), or `None` when unavailable or
+            unspecified.
     """
 
     role: GeminiRole
     model: str
     round_number: int | None
     counts: TokenCounts
+    traffic_type: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalizes `traffic_type` on direct construction."""
+        # A frozen dataclass rejects a plain assignment.
+        object.__setattr__(
+            self, "traffic_type", normalize_traffic_type(self.traffic_type)
+        )
 
 
 @dataclass
@@ -517,9 +535,14 @@ class TokenUsage:
     """Accumulates Gemini token counts across all model calls in a turn.
 
     Attributes:
-        prompt_token_count: Total input prompt tokens across the turn.
+        prompt_token_count: Total input prompt tokens across the turn,
+            including cached tokens.
+        cached_content_token_count: Total prompt tokens served from cache
+            across the turn.
         candidates_token_count: Total candidate output tokens across the turn.
         thoughts_token_count: Total reasoning thought tokens across the turn.
+        tool_use_prompt_token_count: Total tool-use prompt tokens across the
+            turn.
         total_token_count: Total tokens reported across the turn.
         interrupted_stream_calls: The number of streamed calls that stopped
             before their end and before any token counts had arrived. Gemini
@@ -528,8 +551,10 @@ class TokenUsage:
     """
 
     prompt_token_count: int = 0
+    cached_content_token_count: int = 0
     candidates_token_count: int = 0
     thoughts_token_count: int = 0
+    tool_use_prompt_token_count: int = 0
     total_token_count: int = 0
     interrupted_stream_calls: int = 0
     calls: list[TokenCallRecord] = field(default_factory=list)
@@ -541,25 +566,30 @@ class TokenUsage:
         role: GeminiRole | None = None,
         model: str = "",
         round_number: int | None = None,
+        traffic_type: str | None = None,
     ) -> None:
-        """Adds one call's token counts to the totals; `None` adds nothing.
+        """Adds one call's token counts to the totals.
 
-        When the call has a role and a model name, a `TokenCallRecord` is
-        appended to `calls`.
+        Does nothing when `counts` is `None`. When the call has a role and a
+        model name, a `TokenCallRecord` is appended to `calls`.
 
         Args:
             counts: The token counts from one Gemini call, or `None` when the
-                call reported no usage metadata.
+                call did not report usage metadata.
             role: The role that the call ran in, or `None` for a call that
                 only adds to the totals.
             model: Optional model name answering the call.
             round_number: Optional 1-based discovery round number.
+            traffic_type: Optional Vertex AI request traffic tier, normalized
+                before storage.
         """
         if counts is None:
             return
         self.prompt_token_count += counts.prompt
+        self.cached_content_token_count += counts.cached_content
         self.candidates_token_count += counts.candidates
         self.thoughts_token_count += counts.thoughts
+        self.tool_use_prompt_token_count += counts.tool_use_prompt
         self.total_token_count += counts.total
         if role is not None and model:
             self.calls.append(
@@ -568,6 +598,7 @@ class TokenUsage:
                     model=model,
                     round_number=round_number,
                     counts=counts,
+                    traffic_type=traffic_type,
                 )
             )
 
@@ -721,9 +752,16 @@ class TurnTelemetry:
         self._duration_ms = compute_elapsed_ms(self._start)
         tokens: dict[str, int] = {
             "prompt_token_count": self.tokens.prompt_token_count,
+            "cached_content_token_count": (
+                self.tokens.cached_content_token_count
+            ),
             "candidates_token_count": self.tokens.candidates_token_count,
             "thoughts_token_count": self.tokens.thoughts_token_count,
+            "tool_use_prompt_token_count": (
+                self.tokens.tool_use_prompt_token_count
+            ),
             "total_token_count": self.tokens.total_token_count,
+            "interrupted_stream_calls": self.tokens.interrupted_stream_calls,
         }
         # The span does not have the turn ID. The span shares a trace ID with
         # the HTTP request span, and a load balancer log can hold that trace
@@ -761,42 +799,12 @@ class TurnTelemetry:
         self._span.end()
 
 
-def record_budget_event(
-    state: BudgetEventState,
-    *,
-    used_tokens: int,
-    limit_tokens: int,
-    utc_day: str,
-) -> None:
-    """Emits a content-free JSON record for a daily token budget threshold.
-
-    Args:
-        state: Threshold state reached (`warning` or `exhausted`).
-        used_tokens: Cumulative Gemini tokens recorded by this instance for
-            `utc_day`.
-        limit_tokens: Configured per-instance daily token cap.
-        utc_day: ISO 8601 UTC calendar date (`YYYY-MM-DD`) of the counters.
-    """
-    severity = "ERROR" if state == BudgetEventState.EXHAUSTED else "WARNING"
-    record: JsonObject = {
-        "severity": severity,
-        "message": f"daily token budget {state}",
-        "event": "daily_token_budget",
-        "state": state,
-        "used_tokens": used_tokens,
-        "limit_tokens": limit_tokens,
-        "utc_day": utc_day,
-    }
-    _turn_logger.info(json.dumps(record))
-
-
 __all__ = [
-    "MAX_RECORD_LINE_BYTES",
+    "MAX_TRAFFIC_TYPE_CHARS",
     "NESTED_PHASES",
     "SERVICE_NAME",
     "TOOL_NAMES",
     "TURN_PHASES",
-    "BudgetEventState",
     "ErrorType",
     "Severity",
     "StructuredRecord",
@@ -814,7 +822,7 @@ __all__ = [
     "flush_telemetry",
     "format_span",
     "instrument_app",
-    "record_budget_event",
+    "normalize_traffic_type",
     "serialize_record_json",
     "write_structured_record",
 ]

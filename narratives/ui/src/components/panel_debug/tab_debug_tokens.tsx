@@ -20,8 +20,12 @@
  */
 
 import {
+  computeUncachedPromptTokens,
   DEBUG_EMPTY_STATE_MESSAGES,
   DEBUG_SECTION_HEADINGS,
+  DEBUG_TOKEN_CALL_LABELS,
+  DEBUG_TOKEN_TOTAL_LABELS,
+  formatCacheHitRate,
   formatRoundLabel,
   formatTokenCallsHeading,
 } from '@/src/components/panel_debug/copy_debug';
@@ -31,6 +35,17 @@ import {
   DebugSection,
 } from '@/src/components/panel_debug/section_debug';
 import type { ServerDebugReport } from '@/src/types/debug_report';
+
+/**
+ * Classes for the traffic type badge that is shown next to a call's model
+ * name. `font-mono!` needs the `!` because `.text-label-small` sets its own
+ * font family and would otherwise override it. `DEBUG_MONO_TEXT_CLASSES` does
+ * the same for the same reason. A traffic type is one unbroken token of up to
+ * 64 characters, so `max-w-full break-all` lets a long one wrap inside the
+ * card.
+ */
+const TRAFFIC_TYPE_BADGE_CLASSES =
+  'max-w-full px-2 py-0.5 rounded bg-surface-narrative border border-outline text-label-small font-mono! text-on-surface-variant break-all';
 
 /** Props for {@link TokensTab}. */
 export interface TokensTabProps {
@@ -50,30 +65,69 @@ export const TokensTab = ({ serverReport }: TokensTabProps) => {
   }
 
   const { tokens } = serverReport;
+  const uncachedPromptTokens = computeUncachedPromptTokens(
+    tokens.promptTokenCount,
+    tokens.cachedContentTokenCount,
+  );
+  const cacheHitRate = formatCacheHitRate(
+    tokens.promptTokenCount,
+    tokens.cachedContentTokenCount,
+  );
+  // The count is shown as a number, so the error color is not the only sign
+  // of a non-zero count.
+  const interruptedStreamsClassName =
+    tokens.interruptedStreamCalls > 0
+      ? 'font-medium text-error-strong'
+      : 'font-medium';
 
   return (
     <div className="flex flex-col gap-2 text-on-surface">
       <DebugSection label={DEBUG_SECTION_HEADINGS.tokenTotals}>
         <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 text-body-medium">
           <DebugField
-            label="Prompt tokens"
+            label={DEBUG_TOKEN_TOTAL_LABELS.promptTokens}
             value={tokens.promptTokenCount.toLocaleString()}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Candidate tokens"
+            label={DEBUG_TOKEN_TOTAL_LABELS.cachedTokens}
+            value={tokens.cachedContentTokenCount.toLocaleString()}
+            valueClassName="font-medium"
+          />
+          <DebugField
+            label={DEBUG_TOKEN_TOTAL_LABELS.uncachedPrompt}
+            value={uncachedPromptTokens.toLocaleString()}
+            valueClassName="font-medium"
+          />
+          <DebugField
+            label={DEBUG_TOKEN_TOTAL_LABELS.cacheHitRate}
+            value={cacheHitRate}
+            valueClassName="font-medium"
+          />
+          <DebugField
+            label={DEBUG_TOKEN_TOTAL_LABELS.candidateTokens}
             value={tokens.candidatesTokenCount.toLocaleString()}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Thought tokens"
+            label={DEBUG_TOKEN_TOTAL_LABELS.thoughtTokens}
             value={tokens.thoughtsTokenCount.toLocaleString()}
             valueClassName="font-medium"
           />
           <DebugField
-            label="Total tokens"
+            label={DEBUG_TOKEN_TOTAL_LABELS.toolUsePrompt}
+            value={tokens.toolUsePromptTokenCount.toLocaleString()}
+            valueClassName="font-medium"
+          />
+          <DebugField
+            label={DEBUG_TOKEN_TOTAL_LABELS.totalTokens}
             value={tokens.totalTokenCount.toLocaleString()}
             valueClassName="font-medium"
+          />
+          <DebugField
+            label={DEBUG_TOKEN_TOTAL_LABELS.interruptedStreams}
+            value={tokens.interruptedStreamCalls.toLocaleString()}
+            valueClassName={interruptedStreamsClassName}
           />
         </dl>
       </DebugSection>
@@ -87,6 +141,14 @@ export const TokensTab = ({ serverReport }: TokensTabProps) => {
           <ol className="list-none flex flex-col gap-2">
             {tokens.calls.map((call, index) => {
               const callKey = `${call.phase}-${call.round ?? 'none'}-${call.model}-${index}`;
+              const callUncachedPromptTokens = computeUncachedPromptTokens(
+                call.promptTokenCount,
+                call.cachedContentTokenCount,
+              );
+              const callCacheHitRate = formatCacheHitRate(
+                call.promptTokenCount,
+                call.cachedContentTokenCount,
+              );
               return (
                 <li
                   key={callKey}
@@ -103,30 +165,57 @@ export const TokensTab = ({ serverReport }: TokensTabProps) => {
                         </span>
                       )}
                     </div>
-                    <span
-                      className={`${DEBUG_MONO_TEXT_CLASSES} text-on-surface-variant`}
-                    >
-                      {call.model}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span
+                        className={`${DEBUG_MONO_TEXT_CLASSES} text-on-surface-variant`}
+                      >
+                        {call.model}
+                      </span>
+                      {call.trafficType !== null && (
+                        <span className={TRAFFIC_TYPE_BADGE_CLASSES}>
+                          {call.trafficType}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-body-medium">
                     <DebugField
-                      label="Prompt"
+                      label={DEBUG_TOKEN_CALL_LABELS.prompt}
                       value={call.promptTokenCount.toLocaleString()}
                       valueClassName="font-medium"
                     />
                     <DebugField
-                      label="Candidates"
+                      label={DEBUG_TOKEN_CALL_LABELS.cached}
+                      value={call.cachedContentTokenCount.toLocaleString()}
+                      valueClassName="font-medium"
+                    />
+                    <DebugField
+                      label={DEBUG_TOKEN_CALL_LABELS.uncached}
+                      value={callUncachedPromptTokens.toLocaleString()}
+                      valueClassName="font-medium"
+                    />
+                    <DebugField
+                      label={DEBUG_TOKEN_CALL_LABELS.cacheHitRate}
+                      value={callCacheHitRate}
+                      valueClassName="font-medium"
+                    />
+                    <DebugField
+                      label={DEBUG_TOKEN_CALL_LABELS.candidates}
                       value={call.candidatesTokenCount.toLocaleString()}
                       valueClassName="font-medium"
                     />
                     <DebugField
-                      label="Thoughts"
+                      label={DEBUG_TOKEN_CALL_LABELS.thoughts}
                       value={call.thoughtsTokenCount.toLocaleString()}
                       valueClassName="font-medium"
                     />
                     <DebugField
-                      label="Total"
+                      label={DEBUG_TOKEN_CALL_LABELS.toolUsePrompt}
+                      value={call.toolUsePromptTokenCount.toLocaleString()}
+                      valueClassName="font-medium"
+                    />
+                    <DebugField
+                      label={DEBUG_TOKEN_CALL_LABELS.total}
                       value={call.totalTokenCount.toLocaleString()}
                       valueClassName="font-medium"
                     />

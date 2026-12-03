@@ -45,27 +45,36 @@ const makeValidRawPayload = (
   title_outcome: 'emitted',
   tokens: {
     prompt_token_count: 500,
+    cached_content_token_count: 120,
     candidates_token_count: 150,
     thoughts_token_count: 50,
-    total_token_count: 700,
+    tool_use_prompt_token_count: 15,
+    total_token_count: 715,
+    interrupted_stream_calls: 1,
     calls: [
       {
         phase: 'discovery',
         model: 'gemini-2.5-flash',
         round: 1,
         prompt_token_count: 300,
+        cached_content_token_count: 120,
         candidates_token_count: 50,
         thoughts_token_count: 20,
-        total_token_count: 370,
+        tool_use_prompt_token_count: 15,
+        total_token_count: 385,
+        traffic_type: 'ON_DEMAND',
       },
       {
         phase: 'synthesis',
         model: 'gemini-2.5-pro',
         round: null,
         prompt_token_count: 200,
+        cached_content_token_count: 0,
         candidates_token_count: 100,
         thoughts_token_count: 30,
+        tool_use_prompt_token_count: 0,
         total_token_count: 330,
+        traffic_type: null,
       },
     ],
   },
@@ -203,20 +212,27 @@ describe('parseServerDebugReport', () => {
     expect(report.titleOutcome).toBe('emitted');
 
     expect(report.tokens.promptTokenCount).toBe(500);
+    expect(report.tokens.cachedContentTokenCount).toBe(120);
     expect(report.tokens.candidatesTokenCount).toBe(150);
     expect(report.tokens.thoughtsTokenCount).toBe(50);
-    expect(report.tokens.totalTokenCount).toBe(700);
+    expect(report.tokens.toolUsePromptTokenCount).toBe(15);
+    expect(report.tokens.totalTokenCount).toBe(715);
+    expect(report.tokens.interruptedStreamCalls).toBe(1);
     expect(report.tokens.calls).toHaveLength(2);
     expect(report.tokens.calls[0]).toEqual({
       phase: 'discovery',
       model: 'gemini-2.5-flash',
       round: 1,
       promptTokenCount: 300,
+      cachedContentTokenCount: 120,
       candidatesTokenCount: 50,
       thoughtsTokenCount: 20,
-      totalTokenCount: 370,
+      toolUsePromptTokenCount: 15,
+      totalTokenCount: 385,
+      trafficType: 'ON_DEMAND',
     });
     expect(report.tokens.calls[1].round).toBeNull();
+    expect(report.tokens.calls[1].trafficType).toBeNull();
 
     expect(report.tables).toHaveLength(1);
     const table = report.tables[0];
@@ -328,6 +344,112 @@ describe('parseServerDebugReport', () => {
 
     expect(absent?.titleOutcome).toBeNull();
     expect(unknown?.titleOutcome).toBeNull();
+  });
+
+  it('reads token fields that the payload omits as 0 and null', () => {
+    // Test: Missing token fields.
+    // Situation: The `tokens` object and its call do not have the cached,
+    //   tool-use prompt, interrupted stream, or traffic type keys.
+    // Expectation: The report parses, the missing counts are 0, and the
+    //   missing traffic type is null.
+    const parsed = parseServerDebugReport(
+      makeValidRawPayload({
+        tokens: {
+          prompt_token_count: 500,
+          candidates_token_count: 150,
+          thoughts_token_count: 50,
+          total_token_count: 700,
+          calls: [
+            {
+              phase: 'discovery',
+              model: 'gemini-2.5-flash',
+              round: 1,
+              prompt_token_count: 500,
+              candidates_token_count: 150,
+              thoughts_token_count: 50,
+              total_token_count: 700,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(parsed?.tokens).toEqual({
+      promptTokenCount: 500,
+      cachedContentTokenCount: 0,
+      candidatesTokenCount: 150,
+      thoughtsTokenCount: 50,
+      toolUsePromptTokenCount: 0,
+      totalTokenCount: 700,
+      interruptedStreamCalls: 0,
+      calls: [
+        {
+          phase: 'discovery',
+          model: 'gemini-2.5-flash',
+          round: 1,
+          promptTokenCount: 500,
+          cachedContentTokenCount: 0,
+          candidatesTokenCount: 150,
+          thoughtsTokenCount: 50,
+          toolUsePromptTokenCount: 0,
+          totalTokenCount: 700,
+          trafficType: null,
+        },
+      ],
+    });
+  });
+
+  it('reads an empty or non-string traffic type as null', () => {
+    // Test: Traffic type validation.
+    // Situation: Three calls carry a `traffic_type` that is an empty string,
+    //   a number, and an object.
+    // Expectation: The report parses and each call's `trafficType` is null.
+    const parsed = parseServerDebugReport(
+      makeValidRawPayload({
+        tokens: {
+          calls: [
+            { traffic_type: '' },
+            { traffic_type: 7 },
+            { traffic_type: { tier: 'ON_DEMAND' } },
+          ],
+        },
+      }),
+    );
+
+    expect(parsed?.tokens.calls.map((call) => call.trafficType)).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('reads token counts that are not finite numbers as 0', () => {
+    // Test: Numeric validation of the cached, tool-use prompt, and
+    //   interrupted stream counts.
+    // Situation: The totals and a call carry NaN, an infinity, or a string
+    //   in those counts.
+    // Expectation: The report parses and each of those counts is 0.
+    const parsed = parseServerDebugReport(
+      makeValidRawPayload({
+        tokens: {
+          cached_content_token_count: Number.NaN,
+          tool_use_prompt_token_count: Number.POSITIVE_INFINITY,
+          interrupted_stream_calls: '2',
+          calls: [
+            {
+              cached_content_token_count: '120',
+              tool_use_prompt_token_count: Number.NEGATIVE_INFINITY,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(parsed?.tokens.cachedContentTokenCount).toBe(0);
+    expect(parsed?.tokens.toolUsePromptTokenCount).toBe(0);
+    expect(parsed?.tokens.interruptedStreamCalls).toBe(0);
+    expect(parsed?.tokens.calls[0].cachedContentTokenCount).toBe(0);
+    expect(parsed?.tokens.calls[0].toolUsePromptTokenCount).toBe(0);
   });
 
   it('rejects invalid or malformed envelopes by returning null', () => {

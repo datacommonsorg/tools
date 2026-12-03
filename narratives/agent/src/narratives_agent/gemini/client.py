@@ -72,6 +72,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from enum import Enum
 from http import HTTPStatus
 from types import TracebackType
 from typing import Any, NamedTuple, overload
@@ -89,7 +90,11 @@ from narratives_agent.gemini.response import (
     StreamChunk,
 )
 from narratives_agent.settings import get_settings
-from narratives_agent.telemetry import TokenCounts, TokenUsage
+from narratives_agent.telemetry import (
+    TokenCounts,
+    TokenUsage,
+    normalize_traffic_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -630,21 +635,48 @@ def _function_call(part: types.Part) -> FunctionCall | None:
     )
 
 
-def _token_counts(
+@dataclass(frozen=True)
+class _CallUsage:
+    """Holds the token counts and traffic tier extracted from one call."""
+
+    counts: TokenCounts
+    traffic_type: str | None = None
+
+
+def _extract_traffic_type(
+    usage: types.GenerateContentResponseUsageMetadata | None,
+) -> str | None:
+    """Extracts and normalizes the traffic tier from usage metadata."""
+    if usage is None or usage.traffic_type is None:
+        return None
+    raw_value: object = (
+        usage.traffic_type.value
+        if isinstance(usage.traffic_type, Enum)
+        else usage.traffic_type
+    )
+    if not isinstance(raw_value, str):
+        return None
+    return normalize_traffic_type(raw_value)
+
+
+def _extract_token_counts(
     usage: types.GenerateContentResponseUsageMetadata | None,
 ) -> TokenCounts | None:
     """Returns token counts for a call, or `None` when it did not report any.
 
-    On Vertex AI, every chunk of a stream before the last carries a usage
-    object that does not hold any of the four counts. Such an object is not
-    a report. A count that Gemini reports as `0` is a report.
+    On Vertex AI, every chunk of a stream before the last can carry a usage
+    object with `traffic_type` and without any of the six numeric token counts.
+    Such an object is not treated as a report. A count that Gemini reports as
+    `0` counts as reported.
     """
     if usage is None:
         return None
     reported = (
         usage.prompt_token_count,
+        usage.cached_content_token_count,
         usage.candidates_token_count,
         usage.thoughts_token_count,
+        usage.tool_use_prompt_token_count,
         usage.total_token_count,
     )
     if all(count is None for count in reported):
@@ -654,7 +686,52 @@ def _token_counts(
         candidates=usage.candidates_token_count or 0,
         thoughts=usage.thoughts_token_count or 0,
         total=usage.total_token_count or 0,
+        cached_content=usage.cached_content_token_count or 0,
+        tool_use_prompt=usage.tool_use_prompt_token_count or 0,
     )
+
+
+def _extract_call_usage(
+    usage: types.GenerateContentResponseUsageMetadata | None,
+) -> _CallUsage | None:
+    """Returns token counts and traffic tier, or `None` without counts."""
+    counts = _extract_token_counts(usage)
+    if counts is None:
+        return None
+    return _CallUsage(
+        counts=counts,
+        traffic_type=_extract_traffic_type(usage),
+    )
+
+
+@dataclass
+class _StreamUsage:
+    """Tracks cumulative token counts and traffic tier across stream chunks.
+
+    Preserves the latest normalized `traffic_type` seen on any chunk even when
+    a subsequent chunk reports numeric counts without repeating `traffic_type`,
+    while exposing a `_CallUsage` only after numeric token counts have arrived.
+    """
+
+    counts: TokenCounts | None = None
+    traffic_type: str | None = None
+
+    def update(
+        self, usage: types.GenerateContentResponseUsageMetadata | None
+    ) -> None:
+        """Merges token counts and traffic tier from one streamed chunk."""
+        tier = _extract_traffic_type(usage)
+        if tier is not None:
+            self.traffic_type = tier
+        counts = _extract_token_counts(usage)
+        if counts is not None:
+            self.counts = counts
+
+    def to_call_usage(self) -> _CallUsage | None:
+        """Returns `_CallUsage` once numeric counts arrived, else `None`."""
+        if self.counts is None:
+            return None
+        return _CallUsage(counts=self.counts, traffic_type=self.traffic_type)
 
 
 def _normalize_response(
@@ -683,22 +760,26 @@ def _normalize_response(
 
 def _record_usage(
     token_usage: TokenUsage | None,
-    counts: TokenCounts | None,
+    call_usage: _CallUsage | None,
     *,
     role: GeminiRole | None,
     model: str,
     round_number: int | None,
 ) -> None:
-    """Adds one call's token counts to the turn's totals, if tracked."""
-    if token_usage is not None:
+    """Adds one call's token usage to the turn's totals, if tracked."""
+    if token_usage is not None and call_usage is not None:
         token_usage.add(
-            counts, role=role, model=model, round_number=round_number
+            call_usage.counts,
+            role=role,
+            model=model,
+            round_number=round_number,
+            traffic_type=call_usage.traffic_type,
         )
 
 
 def _record_stream_usage(
     token_usage: TokenUsage | None,
-    counts: TokenCounts | None,
+    call_usage: _CallUsage | None,
     *,
     is_cut_off: bool,
     role: GeminiRole | None,
@@ -716,7 +797,8 @@ def _record_stream_usage(
     Args:
         token_usage: The turn's totals, or `None` when the caller does not
             track usage.
-        counts: The token counts that the stream reported, or `None`.
+        call_usage: The token counts and traffic type that the stream
+            reported, or `None`.
         is_cut_off: Whether the call stopped before Gemini ended the stream.
         role: The role that the call ran in, or `None`.
         model: The model name of the call.
@@ -724,10 +806,17 @@ def _record_stream_usage(
     """
     if token_usage is None:
         return
-    if counts is None and is_cut_off:
-        token_usage.record_interrupted_stream()
+    if call_usage is None:
+        if is_cut_off:
+            token_usage.record_interrupted_stream()
         return
-    token_usage.add(counts, role=role, model=model, round_number=round_number)
+    token_usage.add(
+        call_usage.counts,
+        role=role,
+        model=model,
+        round_number=round_number,
+        traffic_type=call_usage.traffic_type,
+    )
 
 
 @dataclass
@@ -739,13 +828,13 @@ class _TextStream:
     """
 
     include_thoughts: bool
-    usage: TokenCounts | None = None
+    usage: _StreamUsage = field(default_factory=_StreamUsage)
 
     def items(self, chunk: types.GenerateContentResponse) -> list[StreamChunk]:
         """Returns the items to emit for one chunk."""
         # Token counts arrive on the final chunk (cumulative for this call);
-        # keep the latest seen.
-        self.usage = _token_counts(chunk.usage_metadata) or self.usage
+        # merge each chunk to keep the latest counts and traffic tier.
+        self.usage.update(chunk.usage_metadata)
         items: list[StreamChunk] = []
         for part in _chunk_parts(chunk):
             if not part.text:
@@ -765,14 +854,14 @@ class _ThoughtStreamCollector:
     thought_callback: Callable[[str], None] | None
     text: str = ""
     function_calls: list[FunctionCall] = field(default_factory=list)
-    usage: TokenCounts | None = None
+    usage: _StreamUsage = field(default_factory=_StreamUsage)
     block_reason: str | None = None
     withheld_reason: str | None = None
     finish_reason: str | None = None
 
     def add(self, chunk: types.GenerateContentResponse) -> None:
         """Accumulates one chunk and forwards any thought text."""
-        self.usage = _token_counts(chunk.usage_metadata) or self.usage
+        self.usage.update(chunk.usage_metadata)
         self.block_reason = (
             _block_reason(chunk)
             or _candidate_block_reason(chunk)
@@ -860,9 +949,7 @@ async def _async_iterate_stream(
                 chunk
             )
             if block_reason is not None:
-                stream.usage = (
-                    _token_counts(chunk.usage_metadata) or stream.usage
-                )
+                stream.usage.update(chunk.usage_metadata)
                 is_cut_off = False
                 raise _report_blocked(block_reason, model)
             withheld = _withheld_reason(chunk)
@@ -881,7 +968,7 @@ async def _async_iterate_stream(
     finally:
         _record_stream_usage(
             token_usage,
-            stream.usage,
+            stream.usage.to_call_usage(),
             is_cut_off=is_cut_off,
             role=token_role,
             model=model,
@@ -1033,7 +1120,7 @@ async def async_gemini_request(
         ) from error
     _record_usage(
         token_usage,
-        _token_counts(response.usage_metadata),
+        _extract_call_usage(response.usage_metadata),
         role=token_role,
         model=model,
         round_number=token_round,
@@ -1142,7 +1229,7 @@ async def async_gemini_stream(
         if block_reason is not None:
             _record_usage(
                 token_usage,
-                _token_counts(first.usage_metadata),
+                _extract_call_usage(first.usage_metadata),
                 role=token_role,
                 model=model,
                 round_number=token_round,
@@ -1156,7 +1243,9 @@ async def async_gemini_stream(
     async def close_unstarted() -> None:
         _record_stream_usage(
             token_usage,
-            _token_counts(first.usage_metadata) if first is not None else None,
+            _extract_call_usage(first.usage_metadata)
+            if first is not None
+            else None,
             is_cut_off=first is not None,
             role=token_role,
             model=model,
@@ -1263,7 +1352,7 @@ async def async_gemini_request_with_thought_streaming(
     finally:
         _record_stream_usage(
             token_usage,
-            collector.usage,
+            collector.usage.to_call_usage(),
             is_cut_off=is_cut_off,
             role=token_role,
             model=model,

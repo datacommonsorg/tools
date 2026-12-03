@@ -16,7 +16,8 @@
 
 /**
  * @fileoverview User-visible copy, section headings, and detail labels for the
- * turn debug panel and its tabs.
+ * turn debug panel and its tabs. It also holds the two helpers that compute the
+ * cache figures shown on the Tokens and Overview tabs.
  */
 
 import type { TurnDebugOutcome } from '@/src/components/panel_debug/report_debug';
@@ -36,6 +37,7 @@ export const DEBUG_PANEL_COPY = {
   scrollTabsRightLabel: 'Scroll tabs right',
   noneFallback: 'None',
   notRecordedFallback: 'Not recorded',
+  notApplicableFallback: 'N/A',
   unnamedSource: 'Unnamed source',
   serverTurnDuration: 'Server turn duration',
   yes: 'Yes',
@@ -150,6 +152,67 @@ export const DEBUG_CONFIG_LABELS = {
   thinkingLevel: 'Thinking level',
 } as const;
 
+/** Field labels on the overview view. */
+export const DEBUG_OVERVIEW_LABELS = {
+  kind: 'Kind',
+  terminalReason: 'Terminal reason',
+  serverTerminalState: 'Server terminal state',
+  clarification: 'Clarification',
+  queryPattern: 'Query pattern',
+  truncated: 'Truncated',
+  refusalMessage: 'Refusal message',
+  errorDetail: 'Error detail',
+  pipelinePhase: 'Pipeline phase',
+  turnIndex: 'Turn index',
+  idempotencyKey: 'Idempotency key',
+  serverTurnId: 'Server turn ID',
+  toolCalls: 'Tool calls',
+  thoughts: 'Thoughts',
+  answerBlocks: 'Answer blocks',
+  citations: 'Citations',
+  cachedTables: 'Cached tables',
+  mcpIterations: 'MCP iterations',
+  processingRetries: 'Processing retries',
+  chartsEmittedRejected: 'Charts emitted / rejected',
+  title: 'Title',
+  signedInWindow: 'Signed in window',
+  compactedSummary: 'Compacted summary',
+  stateSlots: 'State slots',
+} as const;
+
+/** Field labels of a chart block on the response view. */
+export const DEBUG_RESPONSE_CHART_LABELS = {
+  type: 'Type',
+  title: 'Title',
+  places: 'Places',
+  variables: 'Variables',
+} as const;
+
+/** Labels of a turn's token totals on the Tokens and Overview tabs. */
+export const DEBUG_TOKEN_TOTAL_LABELS = {
+  promptTokens: 'Prompt tokens',
+  cachedTokens: 'Cached tokens',
+  uncachedPrompt: 'Uncached prompt',
+  cacheHitRate: 'Cache hit rate',
+  candidateTokens: 'Candidate tokens',
+  thoughtTokens: 'Thought tokens',
+  toolUsePrompt: 'Tool-use prompt',
+  totalTokens: 'Total tokens',
+  interruptedStreams: 'Interrupted streams',
+} as const;
+
+/** Labels of the token fields on the card of one model call. */
+export const DEBUG_TOKEN_CALL_LABELS = {
+  prompt: 'Prompt',
+  cached: 'Cached',
+  uncached: 'Uncached',
+  cacheHitRate: 'Cache hit rate',
+  candidates: 'Candidates',
+  thoughts: 'Thoughts',
+  toolUsePrompt: 'Tool-use prompt',
+  total: 'Total',
+} as const;
+
 /** Fallback provenance name for a facet without a title or label. */
 export const UNNAMED_SOURCE_LABEL = '(unnamed source)';
 
@@ -174,6 +237,58 @@ export const TOOL_CALL_ERROR_MARKER = ' · error';
 /** Returns the token calls section heading for count calls. */
 export const formatTokenCallsHeading = (count: number): string =>
   `Token calls (${count})`;
+
+/**
+ * Formats a ratio as a percentage with at most one decimal place. The locale
+ * is the browser's, as it is for the token counts shown beside the rate.
+ */
+const CACHE_HIT_RATE_FORMATTER = new Intl.NumberFormat(undefined, {
+  style: 'percent',
+  maximumFractionDigits: 1,
+});
+
+/**
+ * Returns `cachedTokens`, or 0 when it is negative or is not a finite number.
+ */
+const normalizeCachedTokens = (cachedTokens: number): number =>
+  Number.isFinite(cachedTokens) && cachedTokens > 0 ? cachedTokens : 0;
+
+/**
+ * Returns the number of prompt tokens that Gemini did not read from its cache.
+ * The prompt token count includes the cached tokens, so this is the prompt
+ * count minus the cached count. The result is never negative. It is 0 when
+ * `promptTokens` is not a positive finite number.
+ */
+export const computeUncachedPromptTokens = (
+  promptTokens: number,
+  cachedTokens: number,
+): number => {
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+    return 0;
+  }
+  return Math.max(0, promptTokens - normalizeCachedTokens(cachedTokens));
+};
+
+/**
+ * Returns the cache hit rate as text, such as `72.4%`. The rate is the cached
+ * tokens divided by the prompt tokens. It is shown with at most one decimal
+ * place, so a whole value reads `50%`, and it is never above `100%`. Returns
+ * `N/A` when `promptTokens` is not a positive finite number, because the rate
+ * cannot be computed.
+ */
+export const formatCacheHitRate = (
+  promptTokens: number,
+  cachedTokens: number,
+): string => {
+  if (!Number.isFinite(promptTokens) || promptTokens <= 0) {
+    return DEBUG_PANEL_COPY.notApplicableFallback;
+  }
+  const hitRatio = Math.min(
+    1,
+    normalizeCachedTokens(cachedTokens) / promptTokens,
+  );
+  return CACHE_HIT_RATE_FORMATTER.format(hitRatio);
+};
 
 /** Returns the cached tables section heading for count tables. */
 export const formatCachedTablesHeading = (count: number): string =>
@@ -238,6 +353,10 @@ export const formatDurationMs = (durationMs: number): string =>
 /** Formats thoughts section heading with count. */
 export const formatThoughtsHeading = (count: number): string =>
   `Thoughts (${count})`;
+
+/** Formats the license line of a citation. */
+export const formatCitationLicense = (license: string): string =>
+  `License: ${license}`;
 
 /** Formats answer block heading with index and type. */
 export const formatAnswerBlockHeading = (index: number, type: string): string =>

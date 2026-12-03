@@ -44,6 +44,8 @@ Verifies that `Settings`:
 14. Defaults `daily_token_budget_per_instance` to `None`, parses positive
     integers with surrounding whitespace stripped, and rejects zero, negative,
     or non-integer values.
+15. Defaults `log_format` to "json", normalizes "json" and "text"
+    case-insensitively, and rejects any other value.
 """
 
 from pathlib import Path
@@ -60,6 +62,7 @@ from narratives_agent.settings import (
     DEFAULT_WEB_COMPONENT_API_ROOT,
     DEFAULT_WEB_COMPONENT_URL,
     ENABLE_CHAT_ENV,
+    LOG_FORMAT_ENV,
     MIN_SECRET_BYTES,
     RECAPTCHA_CHECKBOX_SITE_KEY_ENV,
     RECAPTCHA_SESSION_SITE_KEY_ENV,
@@ -432,6 +435,43 @@ def test_invalid_debug_report_is_rejected(
     #   field.
     monkeypatch.setenv(DEBUG_REPORT_ENV, raw)
     with pytest.raises(ValidationError, match="debug_report"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(None, "json", id="unset"),
+        pytest.param("  ", "json", id="blank"),
+        pytest.param("json", "json", id="json"),
+        pytest.param("\tJSON ", "json", id="padded-json"),
+        pytest.param("text", "text", id="text"),
+        pytest.param(" TEXT\n", "text", id="padded-text"),
+    ],
+)
+def test_log_format_defaults_to_json_and_parses_formats(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: str
+) -> None:
+    # Test: Default and format parsing for `LOG_FORMAT`.
+    # Situation: `LOG_FORMAT` is unset, blank, or set to "json" or "text" in
+    #   varying cases with surrounding whitespace.
+    # Expectation: Unset and blank give "json". A valid string is parsed
+    #   case-insensitively with whitespace stripped.
+    env = {} if raw is None else {LOG_FORMAT_ENV: raw}
+    settings = _read_settings(monkeypatch, env)
+    assert settings.log_format == expected
+
+
+@pytest.mark.parametrize("raw", ["plain", "true", "jsonl"])
+def test_invalid_log_format_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    # Test: Validation of an invalid `LOG_FORMAT`.
+    # Situation: `LOG_FORMAT` is exported with a value that is not a format.
+    # Expectation: Reading the settings raises `ValidationError` naming the
+    #   field.
+    monkeypatch.setenv(LOG_FORMAT_ENV, raw)
+    with pytest.raises(ValidationError, match="log_format"):
         Settings()
 
 

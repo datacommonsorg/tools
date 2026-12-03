@@ -86,9 +86,12 @@ const makeServerReport = (
   titleOutcome: 'emitted',
   tokens: {
     promptTokenCount: 1000,
+    cachedContentTokenCount: 0,
     candidatesTokenCount: 200,
     thoughtsTokenCount: 100,
+    toolUsePromptTokenCount: 0,
     totalTokenCount: 1300,
+    interruptedStreamCalls: 0,
     calls: [],
   },
   tables,
@@ -217,7 +220,7 @@ describe('DataTab', () => {
     // Test: Link sanitization for source URLs.
     // Situation: One table with https: URL and one table with javascript: URL.
     // Expectation: Safe URL renders an anchor with target="_blank" and rel="noopener noreferrer",
-    // while unsafe URL renders as a span without an anchor tag.
+    // while unsafe URL renders an unstyled span without a class attribute inside a truncating wrapper.
     const safeUrl = 'https://example.org/dataset';
     const unsafeUrl = 'javascript:alert(1)';
     const tableSafe = makeServerTable({
@@ -254,6 +257,9 @@ describe('DataTab', () => {
 
     const unsafeSpan = screen.getByText(unsafeUrl);
     expect(unsafeSpan.tagName).toBe('SPAN');
+    expect(unsafeSpan.getAttribute('class')).toBeNull();
+    expect(unsafeSpan.parentElement?.classList.contains('min-w-0')).toBe(true);
+    expect(unsafeSpan.parentElement?.classList.contains('truncate')).toBe(true);
     expect(screen.queryByRole('link', { name: unsafeUrl })).toBeNull();
   });
 });

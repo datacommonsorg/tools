@@ -45,7 +45,8 @@ from dotenv import dotenv_values
 
 from narratives_agent.config import strip_prompt_comments
 from narratives_agent.config_model import PROMPT_SLOTS
-from narratives_agent.settings import get_settings
+from narratives_agent.logging_setup import configure_logging
+from narratives_agent.settings import LOG_FORMAT_ENV, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -246,9 +247,13 @@ def stage_local_environment(narratives_dir: Path | None = None) -> Path:
 def main() -> None:
     """Stages local configuration and serves the application with auto-reload.
 
-    The port is `AGENT_PORT`, 5001 by default.
+    The port is `AGENT_PORT`, 5001 by default. Logs are plain text, and the
+    server process also reads a `LOG_FORMAT` that is already set.
     """
+    configure_logging("text")
     stage_local_environment()
+    if not os.environ.get(LOG_FORMAT_ENV, "").strip():
+        os.environ[LOG_FORMAT_ENV] = "text"
     uvicorn.run(
         "narratives_agent.server.app:app",
         host="127.0.0.1",

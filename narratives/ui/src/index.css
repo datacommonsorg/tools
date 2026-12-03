@@ -75,13 +75,13 @@
   /* Landing tagline: highlight behind the phrase that opens its dialog. */
   --color-tagline-link: #e0f4ff;
   /* Modal dialogs: the surface and the fade over its bottom 40%. Consumed as
-     `dialog-surface`. */
+     `dialog-surface`; the fade colors also back the unavailable note's text. */
   --color-surface-dialog: #f9fafa;
   --color-dialog-fade-start: rgb(244 250 255 / 0.01);
   --color-dialog-fade-end: #ecf4fd;
-  /* Unavailable note: the bottom color of its artwork, which fills the note
-     below the image. Consumed through `unavailable-art`. */
-  --color-surface-unavailable: #ecf4fd;
+  /* Unavailable note: the background color of its artwork, shown behind it
+     while it loads. Consumed through `unavailable-art`. */
+  --color-surface-unavailable: #f5f8fd;
   --color-skeleton-bar: var(--theme-skeleton-bar, #efeded);
   /* Inline-code chip behind `code` in the reasoning aside. */
   --color-code-surface: var(--theme-code-surface, #f2f2f2);
@@ -106,10 +106,10 @@
   /* Modal dialogs. Consumed as `rounded-dialog`. */
   --radius-dialog: 42px;
 
-  /* Unavailable note: the artwork's width over the height of its figures
-     (358px of 580px) plus 12px of space above the text. Consumed as
+  /* Unavailable note: the artwork's width over the height where the text
+     block and its fade begin (267px of 369px). Consumed as
      `aspect-unavailable-art`. */
-  --aspect-unavailable-art: 792 / 370;
+  --aspect-unavailable-art: 640 / 267;
 
   /* Widths. Tailwind v4 turns the --container-* namespace into `max-w-*`
      utilities, so this is consumed as `max-w-prompt`. */
@@ -332,9 +332,9 @@
   --static-display-medium-size: 45px;
   --static-display-medium-line-height: 52px;
 
-  --static-headline-large-font: var(--font-display, 'Google Sans');
-  --static-headline-large-size: 32px;
-  --static-headline-large-line-height: 40px;
+  --static-headline-medium-font: var(--font-display, 'Google Sans');
+  --static-headline-medium-size: 28px;
+  --static-headline-medium-line-height: 36px;
 
   --static-headline-small-font: var(--font-display, 'Google Sans');
   --static-headline-small-size: 24px;
@@ -493,11 +493,30 @@ select:not(:disabled) {
 }
 
 /* Unavailable note: its artwork at full width along the top edge, on the
-   artwork's own bottom color so a taller note continues it seamlessly. */
+   artwork's own background color. A media query, not `image-set()`, picks
+   the 2x file so Vite resolves both assets at build time. */
 @utility unavailable-art {
-  background:
-    url('./assets/art_unavailable.png') top / 100% auto no-repeat,
-    var(--color-surface-unavailable);
+  background-color: var(--color-surface-unavailable);
+  background-image: url('./assets/art_unavailable.webp');
+  background-position: top;
+  background-size: 100% auto;
+  background-repeat: no-repeat;
+  @media (min-resolution: 1.5dppx) {
+    background-image: url('./assets/art_unavailable@2x.webp');
+  }
+}
+
+/* Unavailable note: the modal dialogs' fade colors over the artwork's lower
+   part. Depth and top padding scale with the note's width (`cqw`), as the
+   artwork does, so the fade holds at any width; needs `@container` on the
+   note. */
+@utility unavailable-fade {
+  padding-top: 15cqw;
+  background-image: linear-gradient(
+    to bottom,
+    var(--color-dialog-fade-start),
+    var(--color-dialog-fade-end) 15cqw
+  );
 }
 
 @utility glow-ring {
@@ -605,21 +624,12 @@ select:not(:disabled) {
   letter-spacing: 0;
 }
 
-.text-headline-large-emphasized {
-  font-family: var(--static-headline-large-font, 'Google Sans');
-  font-size: var(--static-headline-large-size, 32px);
+.text-headline-medium-emphasized {
+  font-family: var(--static-headline-medium-font, 'Google Sans');
+  font-size: var(--static-headline-medium-size, 28px);
   font-style: normal;
   font-weight: 500;
-  line-height: var(--static-headline-large-line-height, 40px);
-  letter-spacing: 0;
-}
-
-.text-headline-small {
-  font-family: var(--static-headline-small-font, 'Google Sans');
-  font-size: var(--static-headline-small-size, 24px);
-  font-style: normal;
-  font-weight: 400;
-  line-height: var(--static-headline-small-line-height, 32px);
+  line-height: var(--static-headline-medium-line-height, 36px);
   letter-spacing: 0;
 }
 

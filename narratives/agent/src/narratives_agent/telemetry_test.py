@@ -24,8 +24,7 @@ Verifies these behaviors in `telemetry`:
    span. The span counts the tool calls of the model and of the server
    together and names each tool once. The span does not have the turn ID,
    and `finish` does not write a structured line.
-6. The stdout span exporter and the line handler write to the current
-   `sys.stdout`, and the handler does not raise when writing fails.
+6. The stdout span exporter writes to the current `sys.stdout`.
 7. `flush_telemetry` writes spans still waiting in the batch processor, and
    does nothing before `configure_telemetry` has run.
 8. `configure_telemetry` installs the provider, handler, and instrumentors
@@ -34,9 +33,7 @@ Verifies these behaviors in `telemetry`:
    with its keys in the order of the dataclass fields and a non-finite
    number as `null`. The line is the text that `serialize_record_json`
    returns, which also serializes a part of a record.
-10. `record_budget_event` emits content-free `daily_token_budget` JSON records
-    at `WARNING` and `ERROR` severities.
-11. `TokenUsage` lists a call only when it has a role, and it counts
+10. `TokenUsage` lists a call only when it has a role, and it counts
     interrupted streamed calls apart from the token totals.
 """
 
@@ -78,6 +75,10 @@ from opentelemetry.util.genai.utils import get_content_capturing_mode
 
 from narratives_agent import telemetry
 from narratives_agent.config_model import GeminiRole
+from narratives_agent.logging_setup import (
+    MAX_RECORD_LINE_BYTES,
+    StdoutLineHandler,
+)
 
 _USER_QUERY = "What is the population of Secretville in 2021?"
 _SYSTEM_PROMPT = "You are the confidential narratives system prompt."
@@ -210,9 +211,10 @@ async def test_an_instrumented_gemini_call_records_no_content(
 def test_format_span_keeps_only_allowlisted_attributes() -> None:
     # Test: `format_span` drops attributes outside its allowlist.
     # Situation: A span carries a URL with a query string, a client address,
-    #   a user agent, an allowlisted route, and a `narratives.` attribute.
-    # Expectation: The serialized span keeps only the route and the
-    #   `narratives.` attribute.
+    #   a user agent, an allowlisted route, allowlisted GenAI cache and
+    #   reasoning token counts, and a `narratives.` attribute.
+    # Expectation: The serialized span keeps only the route, the allowlisted
+    #   GenAI usage attributes, and the `narratives.` attribute.
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -223,6 +225,8 @@ def test_format_span_keeps_only_allowlisted_attributes() -> None:
                 "client.address": "203.0.113.7",
                 "user_agent.original": "Mozilla/5.0",
                 "http.route": "/agent/chat/stream",
+                "gen_ai.usage.cache_read.input_tokens": 120,
+                "gen_ai.usage.reasoning.output_tokens": 45,
                 "narratives.terminal_state": "complete",
             }
         )
@@ -232,6 +236,8 @@ def test_format_span_keeps_only_allowlisted_attributes() -> None:
 
     assert record["attributes"] == {
         "http.route": "/agent/chat/stream",
+        "gen_ai.usage.cache_read.input_tokens": 120,
+        "gen_ai.usage.reasoning.output_tokens": 45,
         "narratives.terminal_state": "complete",
     }
 
@@ -278,12 +284,13 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
     # Test: What `TurnTelemetry.finish` does when a turn ends.
     # Situation: The module tracer records spans in memory. A turn runs a
     #   discovery phase with two tool calls over three iterations, adds
-    #   token usage from two Gemini calls, and finishes `complete`. `finish`
-    #   is then called again with `error`.
+    #   token usage from two Gemini calls (including cached content and
+    #   tool-use prompt counts), records one interrupted stream, and finishes
+    #   `complete`. `finish` is then called again with `error`.
     # Expectation: The tracer exports one turn span. It has the first
     #   terminal state, the iteration count, the tool call count, the tool
-    #   names, and the summed tokens, and its status is not an error.
-    #   `finish` does not write a structured line.
+    #   names, and all seven `narratives.tokens.*` attributes, and its status
+    #   is not an error. `finish` does not write a structured line.
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -294,11 +301,26 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
         turn.record_tool_call("search_indicators", "model")
         turn.record_tool_call("fetch_observations", "model")
     turn.tokens.add(
-        telemetry.TokenCounts(prompt=10, candidates=0, thoughts=0, total=15)
+        telemetry.TokenCounts(
+            prompt=10,
+            candidates=0,
+            thoughts=0,
+            total=15,
+            cached_content=6,
+            tool_use_prompt=5,
+        )
     )
     turn.tokens.add(
-        telemetry.TokenCounts(prompt=0, candidates=4, thoughts=2, total=0)
+        telemetry.TokenCounts(
+            prompt=0,
+            candidates=4,
+            thoughts=2,
+            total=0,
+            cached_content=1,
+            tool_use_prompt=3,
+        )
     )
+    turn.tokens.record_interrupted_stream()
 
     turn.finish(telemetry.TerminalState.COMPLETE)
     turn.finish(telemetry.TerminalState.ERROR, "late_error")
@@ -317,9 +339,12 @@ def test_finish_ends_the_turn_span_once_without_a_structured_line(
         "search_indicators",
     )
     assert attributes["narratives.tokens.prompt_token_count"] == 10
+    assert attributes["narratives.tokens.cached_content_token_count"] == 7
     assert attributes["narratives.tokens.candidates_token_count"] == 4
     assert attributes["narratives.tokens.thoughts_token_count"] == 2
+    assert attributes["narratives.tokens.tool_use_prompt_token_count"] == 8
     assert attributes["narratives.tokens.total_token_count"] == 15
+    assert attributes["narratives.tokens.interrupted_stream_calls"] == 1
     assert "error.type" not in attributes
     assert span.status.status_code is not StatusCode.ERROR
     assert structured_lines == []
@@ -567,46 +592,6 @@ def test_span_exporter_writes_to_the_current_stdout(
     assert stdout.getvalue() == telemetry.format_span(span)
 
 
-def test_turn_summary_handler_writes_the_bare_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: `_StdoutLineHandler` writes only the log message.
-    # Situation: The handler is created, `sys.stdout` is then replaced, and
-    #   a record with a formatted message is emitted.
-    # Expectation: The new stream holds the formatted message followed by a
-    #   newline, with no timestamp or level prefix.
-    handler = telemetry._StdoutLineHandler()
-    stdout = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", stdout)
-
-    handler.emit(logging.makeLogRecord({"msg": '{"turn": %d}', "args": (1,)}))
-
-    assert stdout.getvalue() == '{"turn": 1}\n'
-
-
-def test_turn_summary_handler_does_not_raise_when_writing_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: A write failure in `_StdoutLineHandler` does not reach the
-    #   caller.
-    # Situation: Writing to stdout raises, as it does when the stream has
-    #   been closed.
-    # Expectation: `emit` returns normally and passes the record to
-    #   `handleError`, as `logging.StreamHandler` does.
-    def raise_on_write(line: str) -> None:
-        raise ValueError("I/O operation on closed file.")
-
-    handled: list[logging.LogRecord] = []
-    handler = telemetry._StdoutLineHandler()
-    monkeypatch.setattr(telemetry, "_write_stdout_line", raise_on_write)
-    monkeypatch.setattr(handler, "handleError", handled.append)
-    record = logging.makeLogRecord({"msg": "summary"})
-
-    handler.emit(record)
-
-    assert handled == [record]
-
-
 def test_flush_telemetry_does_nothing_before_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -654,7 +639,7 @@ def test_configure_telemetry_installs_once(
     #   without mutating process-wide OpenTelemetry state, and
     #   `configure_telemetry` is called twice.
     # Expectation: GenAI content capture is disabled, one `TracerProvider`
-    #   is created and stored in `_configured`, `_StdoutLineHandler` is
+    #   is created and stored in `_configured`, `StdoutLineHandler` is
     #   attached once at `INFO`, and the `httpx` and `google-genai`
     #   instrumentors are each called once.
     providers: list[TracerProvider] = []
@@ -689,7 +674,7 @@ def test_configure_telemetry_installs_once(
         assert genai_calls == [None]
         assert len(telemetry._turn_logger.handlers) == len(handlers_before) + 1
         assert isinstance(
-            telemetry._turn_logger.handlers[-1], telemetry._StdoutLineHandler
+            telemetry._turn_logger.handlers[-1], StdoutLineHandler
         )
         assert telemetry._turn_logger.level == logging.INFO
     finally:
@@ -701,18 +686,32 @@ def test_configure_telemetry_installs_once(
 
 def test_token_usage_add_records_call_records_and_accumulates_totals() -> None:
     # Test: Token usage accumulation and per-call attribution.
-    # Situation: Multiple Gemini calls report usage metadata: some with role,
-    #   model, and round, one without a role or a model, and one with None
-    #   counts.
-    # Expectation: Totals accumulate all non-None counts, only calls with a
-    #   role and a model append TokenCallRecord instances to calls, and None
-    #   counts are ignored without appending to calls. The usage object does
-    #   not count any of the calls as an interrupted stream.
+    # Situation: Multiple Gemini calls report usage metadata with cached
+    #   content tokens, tool-use prompt tokens, and traffic types: some with
+    #   role, model, and round, one without a role or a model, and one with
+    #   None counts.
+    # Expectation: Totals accumulate all six non-None counts, only calls with
+    #   a role and a model append TokenCallRecord instances (with normalized
+    #   traffic_type) to calls, and None counts are ignored without appending
+    #   to calls. The usage object does not count any of the calls as an
+    #   interrupted stream.
     usage = telemetry.TokenUsage()
     counts1 = telemetry.TokenCounts(
-        prompt=10, candidates=5, thoughts=2, total=17
+        prompt=10,
+        candidates=5,
+        thoughts=2,
+        total=20,
+        cached_content=6,
+        tool_use_prompt=3,
     )
-    counts2 = telemetry.TokenCounts(prompt=3, candidates=4, thoughts=0, total=7)
+    counts2 = telemetry.TokenCounts(
+        prompt=3,
+        candidates=4,
+        thoughts=0,
+        total=8,
+        cached_content=2,
+        tool_use_prompt=1,
+    )
     counts3 = telemetry.TokenCounts(prompt=2, candidates=1, thoughts=1, total=4)
 
     usage.add(
@@ -720,39 +719,121 @@ def test_token_usage_add_records_call_records_and_accumulates_totals() -> None:
         role=GeminiRole.DISCOVERY,
         model="gemini-3.8-flash",
         round_number=1,
+        traffic_type=" on_demand ",
     )
-    usage.add(counts2)
+    usage.add(counts2, traffic_type="ON_DEMAND")
     usage.add(
         None,
         role=GeminiRole.DISCOVERY,
         model="gemini-3.8-flash",
         round_number=2,
+        traffic_type="ON_DEMAND",
     )
     usage.add(
         counts3,
         role=GeminiRole.SYNTHESIS,
         model="gemini-3.8-flash",
+        traffic_type="TRAFFIC_TYPE_UNSPECIFIED",
     )
 
     assert usage.prompt_token_count == 15
+    assert usage.cached_content_token_count == 8
     assert usage.candidates_token_count == 10
     assert usage.thoughts_token_count == 3
-    assert usage.total_token_count == 28
+    assert usage.tool_use_prompt_token_count == 4
+    assert usage.total_token_count == 32
     assert usage.calls == [
         telemetry.TokenCallRecord(
             role=GeminiRole.DISCOVERY,
             model="gemini-3.8-flash",
             round_number=1,
             counts=counts1,
+            traffic_type="ON_DEMAND",
         ),
         telemetry.TokenCallRecord(
             role=GeminiRole.SYNTHESIS,
             model="gemini-3.8-flash",
             round_number=None,
             counts=counts3,
+            traffic_type=None,
         ),
     ]
     assert usage.interrupted_stream_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ON_DEMAND", "ON_DEMAND"),
+        ("PROVISIONED_THROUGHPUT", "PROVISIONED_THROUGHPUT"),
+        ("  on_demand\t", "ON_DEMAND"),
+        ("tier_2_priority", "TIER_2_PRIORITY"),
+        ("A", "A"),
+        (
+            "A" * telemetry.MAX_TRAFFIC_TYPE_CHARS,
+            "A" * telemetry.MAX_TRAFFIC_TYPE_CHARS,
+        ),
+        (None, None),
+        ("", None),
+        ("   \n\t ", None),
+        ("TRAFFIC_TYPE_UNSPECIFIED", None),
+        (" traffic_type_unspecified ", None),
+        ("1_TIER", None),
+        ("_ON_DEMAND", None),
+        ("ON-DEMAND", None),
+        ("ON DEMAND", None),
+        ("user prompt text!", None),
+        ("\u00df", None),
+        ("\ufb01", None),
+        ("\u0131", None),
+        ("\u017f", None),
+        ("ON_DEMAND\u00a0", None),
+        ("A" * (telemetry.MAX_TRAFFIC_TYPE_CHARS + 1), None),
+    ],
+)
+def test_normalize_traffic_type_validates_and_normalizes_values(
+    raw: str | None, expected: str | None
+) -> None:
+    # Test: Validation and normalization rules of `normalize_traffic_type`.
+    # Situation: Valid tier strings, lowercase or padded strings, `None`,
+    #   blank strings, `TRAFFIC_TYPE_UNSPECIFIED`, strings with invalid or
+    #   non-ASCII characters, and strings exceeding `MAX_TRAFFIC_TYPE_CHARS`
+    #   are passed.
+    # Expectation: Valid specified ASCII tiers return stripped uppercase
+    #   tokens, and all unspecified, blank, non-ASCII, oversized, or malformed
+    #   values return `None`.
+    assert telemetry.normalize_traffic_type(raw) == expected
+
+
+def test_token_call_record_normalizes_traffic_type_on_construction() -> None:
+    # Test: `TokenCallRecord` enforces `traffic_type` normalization itself.
+    # Situation: `TokenCallRecord` instances are constructed directly with a
+    #   padded lowercase tier, `TRAFFIC_TYPE_UNSPECIFIED`, and invalid text.
+    # Expectation: Valid tiers normalize to uppercase, and unspecified or
+    #   malformed values become `None`.
+    counts = telemetry.TokenCounts(
+        prompt=10, candidates=5, thoughts=0, total=15
+    )
+    records = [
+        telemetry.TokenCallRecord(
+            role=GeminiRole.CLASSIFY,
+            model="gemini-3.8-flash",
+            round_number=None,
+            counts=counts,
+            traffic_type=raw,
+        )
+        for raw in (
+            " provisioned_throughput ",
+            "TRAFFIC_TYPE_UNSPECIFIED",
+            "bad tier!",
+        )
+    ]
+
+    assert [record.traffic_type for record in records] == [
+        "PROVISIONED_THROUGHPUT",
+        None,
+        None,
+    ]
 
 
 def test_token_usage_does_not_list_a_call_that_has_a_role_without_a_model() -> (
@@ -939,7 +1020,7 @@ def test_write_structured_record_reaches_stdout_as_one_line(
     #   without a timestamp or a level in front of it.
     logger = telemetry._turn_logger
     level_before = logger.level
-    monkeypatch.setattr(logger, "handlers", [telemetry._StdoutLineHandler()])
+    monkeypatch.setattr(logger, "handlers", [StdoutLineHandler()])
     stdout = io.StringIO()
     monkeypatch.setattr(sys, "stdout", stdout)
     record = _make_sample_record(
@@ -965,7 +1046,7 @@ def test_write_structured_record_warns_when_a_line_exceeds_the_size_limit(
     #   one warning naming the event, the byte length, and the limit without
     #   logging the record's payload.
     small = _make_sample_record(_SampleItem(name="small", ratio=1.0))
-    oversized_value = "x" * telemetry.MAX_RECORD_LINE_BYTES
+    oversized_value = "x" * MAX_RECORD_LINE_BYTES
     large = _make_sample_record(_SampleItem(name=oversized_value, ratio=1.0))
 
     with caplog.at_level(logging.WARNING, logger=telemetry.__name__):
@@ -977,50 +1058,5 @@ def test_write_structured_record_warns_when_a_line_exceeds_the_size_limit(
     (warning,) = caplog.records
     assert warning.levelname == "WARNING"
     assert "sample" in warning.getMessage()
-    assert str(telemetry.MAX_RECORD_LINE_BYTES) in warning.getMessage()
+    assert str(MAX_RECORD_LINE_BYTES) in warning.getMessage()
     assert oversized_value not in warning.getMessage()
-
-
-@pytest.mark.parametrize(
-    ("state", "expected_severity", "used_tokens"),
-    [
-        pytest.param(
-            telemetry.BudgetEventState.WARNING, "WARNING", 800, id="warning"
-        ),
-        pytest.param(
-            telemetry.BudgetEventState.EXHAUSTED,
-            "ERROR",
-            1000,
-            id="exhausted",
-        ),
-    ],
-)
-def test_record_budget_event_emits_structured_content_free_json(
-    structured_lines: list[str],
-    state: telemetry.BudgetEventState,
-    expected_severity: str,
-    used_tokens: int,
-) -> None:
-    # Test: Structured `daily_token_budget` event schema and severity.
-    # Situation: `record_budget_event` is invoked for the `warning` and
-    #   `exhausted` states.
-    # Expectation: One JSON line is written to the structured stdout logger
-    #   with severity WARNING or ERROR and only the allowlisted operational
-    #   budget fields.
-    telemetry.record_budget_event(
-        state,
-        used_tokens=used_tokens,
-        limit_tokens=1000,
-        utc_day="2026-11-20",
-    )
-
-    (message,) = structured_lines
-    assert json.loads(message) == {
-        "severity": expected_severity,
-        "message": f"daily token budget {state}",
-        "event": "daily_token_budget",
-        "state": state,
-        "used_tokens": used_tokens,
-        "limit_tokens": 1000,
-        "utc_day": "2026-11-20",
-    }

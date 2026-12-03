@@ -50,7 +50,7 @@ export function UnavailableView() {
         variants={INTRO_CASCADE_VARIANTS}
         // Reduced motion: no initial/animate, so everything renders at rest.
         {...(!shouldReduceMotion && { initial: 'hidden', animate: 'show' })}
-        className="flex-1 flex flex-col items-center justify-start sm:justify-center w-full max-w-5xl mx-auto px-4 lg:px-12 pt-8 sm:pt-0 pb-8 sm:pb-24"
+        className="flex-1 flex flex-col items-center justify-start sm:justify-center w-full max-w-2xl mx-auto px-4 lg:px-12 pt-8 sm:pt-0 pb-8 sm:pb-24"
       >
         <m.h1
           variants={INTRO_FADE_UP_VARIANTS}
@@ -75,18 +75,21 @@ export function UnavailableView() {
               variants={INTRO_FADE_UP_VARIANTS}
               role="note"
               aria-labelledby={titleId}
-              className="m-auto w-full max-w-198 rounded-dialog unavailable-art shadow-elevated text-left"
+              className="m-auto w-full max-w-160 @container rounded-dialog overflow-clip unavailable-art shadow-elevated text-left"
             >
-              {/* Keeps the text below the artwork's figures at any note width. */}
+              {/* Starts the text over the artwork's lower part at any note
+                  width. */}
               <div aria-hidden="true" className="aspect-unavailable-art" />
-              <div className="flex flex-col gap-3 px-11 pb-11">
+              {/* The modal dialogs' fade colors over the artwork's lower
+                  part, so its figures fade out behind the text. */}
+              <div className="flex flex-col gap-3 px-11 pb-11 unavailable-fade">
                 <h2
                   id={titleId}
-                  className="text-headline-large-emphasized text-headline"
+                  className="text-headline-medium-emphasized text-headline"
                 >
                   {unavailableTitle}
                 </h2>
-                <p className="text-headline-small text-on-surface-variant">
+                <p className="text-body-large text-on-surface-variant">
                   <MessageText message={unavailableMessage} />
                 </p>
               </div>

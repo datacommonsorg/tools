@@ -97,12 +97,14 @@ from narratives_agent.analytics.tables import (
 from narratives_agent.analytics.timeseries import analyze_timeseries
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.json_value import JsonObject
+from narratives_agent.logging_setup import MAX_RECORD_LINE_BYTES
 from narratives_agent.telemetry import (
-    MAX_RECORD_LINE_BYTES,
+    MAX_TRAFFIC_TYPE_CHARS,
     TURN_PHASES,
     ErrorType,
     TerminalState,
     TitleOutcome,
+    TokenCallRecord,
     TokenCounts,
     ToolName,
     TurnPhase,
@@ -154,6 +156,7 @@ from narratives_agent.workflows.turn_record import (
     TurnRecord,
 )
 from narratives_agent.workflows.usage_record import (
+    CHAT_TURN_SCHEMA_VERSION,
     MAX_BUILD_SHA_CHARS,
     MAX_CHART_VARIABLES,
     MAX_HIGHLIGHTED_PLACES,
@@ -573,12 +576,27 @@ def test_a_turn_that_ran_every_phase_writes_every_key_with_its_value(
         telemetry.record_tool_call(tool, "model")
     telemetry.record_tool_call("get_variable_metadata", "server")
     telemetry.tokens.add(
-        TokenCounts(prompt=100, candidates=10, thoughts=1, total=111),
+        TokenCounts(
+            prompt=100,
+            candidates=10,
+            thoughts=1,
+            total=111,
+            cached_content=40,
+            tool_use_prompt=0,
+        ),
         role=GeminiRole.CLASSIFY,
         model="model-lite",
+        traffic_type="ON_DEMAND",
     )
     telemetry.tokens.add(
-        TokenCounts(prompt=200, candidates=20, thoughts=2, total=222),
+        TokenCounts(
+            prompt=200,
+            candidates=20,
+            thoughts=2,
+            total=237,
+            cached_content=120,
+            tool_use_prompt=15,
+        ),
         role=GeminiRole.DISCOVERY,
         model="model-flash",
         round_number=1,
@@ -659,9 +677,11 @@ def test_a_turn_that_ran_every_phase_writes_every_key_with_its_value(
         ],
         "tokens": {
             "prompt_token_count": 300,
+            "cached_content_token_count": 160,
             "candidates_token_count": 30,
             "thoughts_token_count": 3,
-            "total_token_count": 333,
+            "tool_use_prompt_token_count": 15,
+            "total_token_count": 348,
             "call_count": 2,
             "interrupted_stream_calls": 1,
         },
@@ -671,18 +691,24 @@ def test_a_turn_that_ran_every_phase_writes_every_key_with_its_value(
                 "model": "model-lite",
                 "round_number": None,
                 "prompt_token_count": 100,
+                "cached_content_token_count": 40,
                 "candidates_token_count": 10,
                 "thoughts_token_count": 1,
+                "tool_use_prompt_token_count": 0,
                 "total_token_count": 111,
+                "traffic_type": "ON_DEMAND",
             },
             {
                 "role": "discovery",
                 "model": "model-flash",
                 "round_number": 1,
                 "prompt_token_count": 200,
+                "cached_content_token_count": 120,
                 "candidates_token_count": 20,
                 "thoughts_token_count": 2,
-                "total_token_count": 222,
+                "tool_use_prompt_token_count": 15,
+                "total_token_count": 237,
+                "traffic_type": None,
             },
         ],
         "mcp_iterations": 3,
@@ -783,11 +809,25 @@ def test_a_turn_that_ran_every_phase_writes_every_key_with_its_value(
     assert isinstance(tokens, dict)
     assert list(tokens) == [
         "prompt_token_count",
+        "cached_content_token_count",
         "candidates_token_count",
         "thoughts_token_count",
+        "tool_use_prompt_token_count",
         "total_token_count",
         "call_count",
         "interrupted_stream_calls",
+    ]
+    assert _list_first_item_keys(written, "token_calls") == [
+        "role",
+        "model",
+        "round_number",
+        "prompt_token_count",
+        "cached_content_token_count",
+        "candidates_token_count",
+        "thoughts_token_count",
+        "tool_use_prompt_token_count",
+        "total_token_count",
+        "traffic_type",
     ]
     nested_keys = {
         key: _list_first_item_keys(written, key)
@@ -889,8 +929,10 @@ def test_a_turn_that_ran_no_phase_writes_every_key_with_its_empty_value(
         "phase_durations": [],
         "tokens": {
             "prompt_token_count": 0,
+            "cached_content_token_count": 0,
             "candidates_token_count": 0,
             "thoughts_token_count": 0,
+            "tool_use_prompt_token_count": 0,
             "total_token_count": 0,
             "call_count": 0,
             "interrupted_stream_calls": 0,
@@ -1201,38 +1243,68 @@ def test_the_record_holds_the_title_outcome_and_the_truncation() -> None:
 
 def test_the_token_calls_list_each_model_call_that_was_attributed() -> None:
     # Test: `tokens` and `token_calls`.
-    # Situation: A turn made a discovery call in round 2, a synthesis call,
-    #   and one call whose counts were added without a role or a model.
-    #   Two streamed calls were cut off before their token counts arrived.
-    # Expectation: The totals sum the three calls that reported counts.
-    #   `token_calls` lists the two attributed calls in call order, each
-    #   with its role, model, round, and four counts, and `call_count` is
-    #   the length of that list. `interrupted_stream_calls` is 2, and the
-    #   two calls that were cut off are not counted anywhere else.
+    # Situation: A turn made a discovery call in round 2 with traffic type
+    #   `ON_DEMAND`, a synthesis call without a traffic type, and one call
+    #   whose counts were added without a role or a model. Two streamed calls
+    #   were cut off before their token counts arrived.
+    # Expectation: `CHAT_TURN_SCHEMA_VERSION` stays 2, and the totals sum all
+    #   six counts across the three calls that reported counts. `token_calls`
+    #   lists the two attributed calls in call order, each with its role,
+    #   model, round, six counts, and traffic type, and `call_count` is the
+    #   length of that list. `interrupted_stream_calls` is 2, and the two
+    #   calls that were cut off are not counted anywhere else.
     record = _make_record()
     tokens = record.telemetry.tokens
     tokens.add(
-        TokenCounts(prompt=100, candidates=10, thoughts=1, total=111),
+        TokenCounts(
+            prompt=100,
+            candidates=10,
+            thoughts=1,
+            total=116,
+            cached_content=50,
+            tool_use_prompt=5,
+        ),
         role=GeminiRole.DISCOVERY,
         model="model-flash",
         round_number=2,
+        traffic_type="ON_DEMAND",
     )
     tokens.add(
-        TokenCounts(prompt=200, candidates=20, thoughts=2, total=222),
+        TokenCounts(
+            prompt=200,
+            candidates=20,
+            thoughts=2,
+            total=232,
+            cached_content=80,
+            tool_use_prompt=10,
+        ),
         role=GeminiRole.SYNTHESIS,
         model="model-pro",
     )
-    tokens.add(TokenCounts(prompt=400, candidates=40, thoughts=4, total=444))
+    tokens.add(
+        TokenCounts(
+            prompt=400,
+            candidates=40,
+            thoughts=4,
+            total=464,
+            cached_content=100,
+            tool_use_prompt=20,
+        )
+    )
     tokens.record_interrupted_stream()
     tokens.record_interrupted_stream()
 
     usage = _build_record(record)
 
+    assert CHAT_TURN_SCHEMA_VERSION == 2
+    assert usage.schema_version == 2
     assert usage.tokens == TokenTotals(
         prompt_token_count=700,
+        cached_content_token_count=230,
         candidates_token_count=70,
         thoughts_token_count=7,
-        total_token_count=777,
+        tool_use_prompt_token_count=35,
+        total_token_count=812,
         call_count=2,
         interrupted_stream_calls=2,
     )
@@ -1242,20 +1314,59 @@ def test_the_token_calls_list_each_model_call_that_was_attributed() -> None:
             model="model-flash",
             round_number=2,
             prompt_token_count=100,
+            cached_content_token_count=50,
             candidates_token_count=10,
             thoughts_token_count=1,
-            total_token_count=111,
+            tool_use_prompt_token_count=5,
+            total_token_count=116,
+            traffic_type="ON_DEMAND",
         ),
         TokenCall(
             role=GeminiRole.SYNTHESIS,
             model="model-pro",
             round_number=None,
             prompt_token_count=200,
+            cached_content_token_count=80,
             candidates_token_count=20,
             thoughts_token_count=2,
-            total_token_count=222,
+            tool_use_prompt_token_count=10,
+            total_token_count=232,
+            traffic_type=None,
         ),
     )
+
+
+def test_build_usage_record_defensively_normalizes_traffic_type() -> None:
+    # Test: Defensive normalization of `traffic_type` in `build_usage_record`.
+    # Situation: `TokenCallRecord` instances whose `traffic_type` bypassed
+    #   `__post_init__` hold a valid lowercase tier, an unspecified tier, and
+    #   untrusted free text.
+    # Expectation: `build_usage_record` normalizes valid tiers to uppercase,
+    #   and unspecified or invalid strings become `None`.
+    record = _make_record()
+    counts = TokenCounts(prompt=10, candidates=5, thoughts=0, total=15)
+    raw_tiers = [
+        (GeminiRole.CLASSIFY, " provisioned_throughput "),
+        (GeminiRole.DISCOVERY, "TRAFFIC_TYPE_UNSPECIFIED"),
+        (GeminiRole.SYNTHESIS, "secret user prompt"),
+    ]
+    for role, tier in raw_tiers:
+        call = TokenCallRecord(
+            role=role,
+            model="model-flash",
+            round_number=None,
+            counts=counts,
+        )
+        object.__setattr__(call, "traffic_type", tier)
+        record.telemetry.tokens.calls.append(call)
+
+    usage = _build_record(record)
+
+    assert [call.traffic_type for call in usage.token_calls] == [
+        "PROVISIONED_THROUGHPUT",
+        None,
+        None,
+    ]
 
 
 def test_a_turn_without_a_digest_has_empty_highlighted_places() -> None:
@@ -3264,9 +3375,12 @@ def _make_sized_token_call(index: int) -> TokenCall:
         model="",
         round_number=index,
         prompt_token_count=1,
+        cached_content_token_count=0,
         candidates_token_count=1,
         thoughts_token_count=1,
+        tool_use_prompt_token_count=0,
         total_token_count=3,
+        traffic_type="ON_DEMAND",
     )
     return replace(call, model="m" * (_ITEM_BYTES - _measure_line(call)))
 
@@ -3649,6 +3763,7 @@ def _make_largest_turn(
     identifier_chars: int | None,
     place_type: str,
     model: str,
+    traffic_type: str = "PROVISIONED_THROUGHPUT",
 ) -> TurnRecord:
     """Builds a failed turn that has every list of the record at its cap.
 
@@ -3669,6 +3784,7 @@ def _make_largest_turn(
             padded, or `None` to leave the identifiers as they are.
         place_type: The child place type of every table and chart cohort.
         model: The model name of every token call.
+        traffic_type: The traffic tier recorded on every token call.
 
     Returns:
         The turn's record, after the turn ended.
@@ -3684,6 +3800,8 @@ def _make_largest_turn(
         candidates=_LARGE_COUNT,
         thoughts=_LARGE_COUNT,
         total=_LARGE_COUNT,
+        cached_content=_LARGE_COUNT,
+        tool_use_prompt=_LARGE_COUNT,
     )
     record = TurnRecord(telemetry=TurnTelemetry(turn_id=_TURN_ID))
     telemetry = record.telemetry
@@ -3702,20 +3820,31 @@ def _make_largest_turn(
         telemetry.tool_calls[(tool, "model")] = _LARGE_COUNT
     telemetry.tool_calls[("get_variable_metadata", "server")] = _LARGE_COUNT
     telemetry.tool_calls[("report_unavailable", "server")] = _LARGE_COUNT
-    telemetry.tokens.add(counts, role=GeminiRole.CLASSIFY, model=model)
+    telemetry.tokens.add(
+        counts,
+        role=GeminiRole.CLASSIFY,
+        model=model,
+        traffic_type=traffic_type,
+    )
     for round_number in range(1, MAX_ITERATIONS + 1):
         telemetry.tokens.add(
             counts,
             role=GeminiRole.DISCOVERY,
             model=model,
             round_number=round_number,
+            traffic_type=traffic_type,
         )
     for role in (
         GeminiRole.SYNTHESIS,
         GeminiRole.COMPACTION,
         GeminiRole.FOLLOW_UP,
     ):
-        telemetry.tokens.add(counts, role=role, model=model)
+        telemetry.tokens.add(
+            counts,
+            role=role,
+            model=model,
+            traffic_type=traffic_type,
+        )
     telemetry.tokens.interrupted_stream_calls = _LARGE_COUNT
     places = tuple(
         pad(f"geoId/06{index:03d}")
@@ -3885,6 +4014,7 @@ def test_the_largest_record_with_the_longest_identifiers_fits_in_one_line(
     #   the server accepts.
     # Situation: The same turn has DCIDs and facet IDs of `MAX_DCID_CHARS`
     #   (256) characters, a place type of `MAX_PLACE_TYPE_CHARS` (64)
+    #   characters, a traffic type of `MAX_TRAFFIC_TYPE_CHARS` (64)
     #   characters, a model name of 512 characters, and a build SHA of 512
     #   characters.
     # Expectation: The written line is at most `MAX_RECORD_LINE_BYTES` and
@@ -3898,6 +4028,7 @@ def test_the_largest_record_with_the_longest_identifiers_fits_in_one_line(
         identifier_chars=MAX_DCID_CHARS,
         place_type="A" * MAX_PLACE_TYPE_CHARS,
         model="m" * 512,
+        traffic_type="T" * MAX_TRAFFIC_TYPE_CHARS,
     )
     usage = build_usage_record(
         record, _make_transcript(MAX_TURN_INDEX), build_sha="f" * 512
@@ -3945,7 +4076,7 @@ def test_the_part_of_a_line_outside_the_lists_is_far_below_the_limit(
     #   key, so the counts have nine to eleven digits, the six scripts and
     #   the reason codes are the longest literals, and the build SHA has
     #   256 characters.
-    # Expectation: The line is 2,166 bytes long, which is less than a
+    # Expectation: The line is 2,249 bytes long, which is less than a
     #   quarter of `MAX_RECORD_LINE_BYTES` (14,336).
     record = _make_largest_turn(
         monkeypatch,
@@ -3973,5 +4104,5 @@ def test_the_part_of_a_line_outside_the_lists_is_far_below_the_limit(
 
     assert len(fixed_part.phase_durations) == len(TURN_PHASES)
     assert len(fixed_part.scripts) == 6
-    assert _measure_line(fixed_part) == 2_166
+    assert _measure_line(fixed_part) == 2_249
     assert _measure_line(fixed_part) < MAX_RECORD_LINE_BYTES // 4

@@ -29,7 +29,7 @@ configuration work under the hood.
 │              │                 ┌──────────────────────┐
 │              │                 │ Data Commons MCP     │
 │              │                 │ (api.datacommons.org │
-│              │                 │  /mcp)               │
+│              │                 │  /mcp/v1)            │
 │              │                 └──────────────────────┘
 │              │  HTTP
 │              └───────►┌────────────────────┐
@@ -105,6 +105,19 @@ from `location.pathname`, and `form-action 'self'` does not affect the chat
 input, which submits through JavaScript. Static files other than the shell and
 `/agent/*` responses carry no page policy.
 
+### Log output
+
+In a deployment, the server process writes three kinds of line to stdout,
+and each line is one JSON object with a Cloud Logging `severity`.
+`logging_setup.py` writes the application log entries, which are the records
+of the `logging` module and include Uvicorn's error and access logs.
+`telemetry.py` writes the structured records (`chat_turn`,
+`transcript_rejected`, and `daily_token_budget`) and the spans.
+`configure_logging` runs when Uvicorn imports `server/app.py`. Uvicorn has
+applied its own logging configuration by then, and `create_app()` has not
+run yet, so the records that `create_app()` logs are JSON entries too. See
+[deployment.md](deployment.md#inspecting-cloud-run-logs) for the keys.
+
 ## How Narratives connects to Data Commons
 
 Narratives talks to Data Commons in two ways — one for the Python agent and one
@@ -168,10 +181,11 @@ Each `POST /agent/chat/stream` request first checks whether chat is enabled
 with a single `terminal` error frame (`reason: "chat_disabled"`,
 `is_retryable: false`) carrying `chat.unavailable_message` (overridden by
 `UNAVAILABLE_MESSAGE` when set) before making any Gemini or MCP calls. When
-`DAILY_TOKEN_BUDGET_PER_INSTANCE` is set and the instance has reached its UTC
-daily Gemini token cap (`token_budget.py`), the turn likewise aborts before any
-model or MCP call with `reason: "daily_token_budget_exhausted"`,
-`is_retryable: false`, and the same unavailable message.
+`DAILY_TOKEN_BUDGET_PER_INSTANCE` is set and the instance has reached its
+rolling 24-hour Gemini token cap (`token_budget.py`, 1-minute monotonic slots),
+the turn likewise aborts before any model or MCP call with
+`reason: "daily_token_budget_exhausted"`, `is_retryable: false`, and the same
+unavailable message.
 Otherwise, the request runs through the agent loop in five steps:
 
 1. **Query classification (`classify`):** Before any tool is called, a

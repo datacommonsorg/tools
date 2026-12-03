@@ -14,14 +14,17 @@
 """Tests for local development environment and config staging in `dev`."""
 
 import json
+import logging
 import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 
 from narratives_agent import dev
+from narratives_agent.settings import LOG_FORMAT_ENV
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +37,7 @@ def _isolate_environ() -> Iterator[None]:
         "DC_API_KEY",
         "AGENT_URL",
         "CUSTOM_QUOTED",
+        LOG_FORMAT_ENV,
     ):
         os.environ.pop(key, None)
     try:
@@ -62,7 +66,7 @@ def test_creates_env_local_from_example_when_missing(tmp_path: Path) -> None:
         tmp_path, {"thinking": {"discovery_level": "medium"}}
     )
     (tmp_path / ".env.local.example").write_text(
-        "MCP_SERVER_URL=https://api.datacommons.org/mcp\n"
+        "MCP_SERVER_URL=https://api.datacommons.org/mcp/v1\n"
         "GEMINI_API_KEY=example-gemini-key\n",
         encoding="utf-8",
     )
@@ -70,7 +74,9 @@ def test_creates_env_local_from_example_when_missing(tmp_path: Path) -> None:
     config_path = dev.stage_local_environment(tmp_path)
 
     assert (tmp_path / ".env.local").is_file()
-    assert os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp"
+    assert (
+        os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp/v1"
+    )
     staged = json.loads(config_path.read_text(encoding="utf-8"))
     assert staged["gemini"]["api_key"] == "example-gemini-key"
 
@@ -109,7 +115,7 @@ def test_parses_env_local_quotes_and_inline_comments(tmp_path: Path) -> None:
     (tmp_path / ".env.local").write_text(
         "# Comment line\n"
         'GEMINI_API_KEY="quoted-gemini-key" # inline comment\n'
-        "MCP_SERVER_URL='https://api.datacommons.org/mcp' # single-quoted\n"
+        "MCP_SERVER_URL='https://api.datacommons.org/mcp/v1' # single-quoted\n"
         "DC_API_KEY=unquoted-dc-key # trailing note\n"
         r'CUSTOM_QUOTED="value\"with\"escaped" # comment after escaped quotes'
         "\n",
@@ -118,7 +124,9 @@ def test_parses_env_local_quotes_and_inline_comments(tmp_path: Path) -> None:
 
     config_path = dev.stage_local_environment(tmp_path)
 
-    assert os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp"
+    assert (
+        os.environ.get("MCP_SERVER_URL") == "https://api.datacommons.org/mcp/v1"
+    )
     assert os.environ.get("DC_API_KEY") == "unquoted-dc-key"
     assert os.environ.get("CUSTOM_QUOTED") == 'value"with"escaped'
     staged = json.loads(config_path.read_text(encoding="utf-8"))
@@ -139,7 +147,7 @@ def test_shell_environment_overrides_env_local(
     _write_baseline_checkout(tmp_path, {})
     (tmp_path / ".env.local").write_text(
         "GEMINI_API_KEY=dotenv-gemini-key\n"
-        "MCP_SERVER_URL=https://api.datacommons.org/mcp\n"
+        "MCP_SERVER_URL=https://api.datacommons.org/mcp/v1\n"
         "DC_API_KEY=dotenv-dc-key\n",
         encoding="utf-8",
     )
@@ -286,3 +294,103 @@ def test_exits_on_missing_or_malformed_config(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match="Failed to load"):
         dev.stage_local_environment(tmp_path)
+
+
+@pytest.fixture
+def served_environments(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Replaces Uvicorn, for a test that calls `dev.main`.
+
+    Returns:
+        A list that receives the `LOG_FORMAT` of the environment each time
+        `uvicorn.run` is called, which is the value that the server process
+        inherits.
+    """
+    served: list[str | None] = []
+
+    def record_log_format(app: str, **options: object) -> None:
+        served.append(os.environ.get(LOG_FORMAT_ENV))
+
+    monkeypatch.setattr(uvicorn, "run", record_log_format)
+    return served
+
+
+@pytest.fixture
+def logged_staging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replaces the staging with a step that logs one `INFO` message."""
+
+    def stage_and_log() -> None:
+        logging.getLogger(dev.__name__).info("Staged local config")
+
+    monkeypatch.setattr(dev, "stage_local_environment", stage_and_log)
+
+
+@pytest.mark.usefixtures("restore_logging_state", "logged_staging")
+@pytest.mark.parametrize(
+    ("exported", "expected"),
+    [
+        pytest.param(None, "text", id="unset"),
+        pytest.param("  ", "text", id="blank"),
+        pytest.param("json", "json", id="json"),
+        pytest.param("text", "text", id="text"),
+    ],
+)
+def test_main_selects_text_logs_unless_log_format_is_set(
+    exported: str | None,
+    expected: str,
+    served_environments: list[str | None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: The `LOG_FORMAT` that `main` gives the server process.
+    # Situation: `LOG_FORMAT` is unset, blank, or already set to a format
+    #   when `main` runs. The staging and `uvicorn.run` are replaced.
+    # Expectation: Uvicorn starts once. Its environment has `LOG_FORMAT`
+    #   "text" when the variable was unset or blank, and the exported value
+    #   otherwise.
+    if exported is not None:
+        monkeypatch.setenv(LOG_FORMAT_ENV, exported)
+
+    dev.main()
+
+    assert served_environments == [expected]
+
+
+@pytest.mark.usefixtures("restore_logging_state")
+def test_main_keeps_a_log_format_from_env_local(
+    tmp_path: Path,
+    served_environments: list[str | None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: A `LOG_FORMAT` that `.env.local` provides.
+    # Situation: `LOG_FORMAT` is unset in the environment, and `main` stages
+    #   a checkout whose `.env.local` sets it to "json". `uvicorn.run` is
+    #   replaced.
+    # Expectation: Uvicorn starts with `LOG_FORMAT` "json", so the default
+    #   "text" does not replace the value from `.env.local`.
+    _write_baseline_checkout(tmp_path, {})
+    (tmp_path / ".env.local").write_text("LOG_FORMAT=json\n", encoding="utf-8")
+    monkeypatch.setattr(dev, "_NARRATIVES_DIR", tmp_path)
+
+    dev.main()
+
+    assert served_environments == ["json"]
+
+
+@pytest.mark.usefixtures(
+    "restore_logging_state", "served_environments", "logged_staging"
+)
+def test_main_writes_the_staging_messages_as_text(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Test: The log lines of the process that stages the configuration.
+    # Situation: `LOG_FORMAT` is "json", and `main` runs with a staging step
+    #   that logs one `INFO` message. `uvicorn.run` is replaced.
+    # Expectation: The message is written to stderr as a plain-text line
+    #   with its level name, and stdout is empty.
+    monkeypatch.setenv(LOG_FORMAT_ENV, "json")
+
+    dev.main()
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.rstrip().endswith(" - INFO - Staged local config")

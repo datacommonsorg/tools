@@ -2,14 +2,9 @@
 #
 # Trigger: pull_request opened|synchronize against the main branch.
 # Filtered to paths: config/**, defaults/**, deploy/**, agent/**, ui/**,
-#                    Dockerfile, cloudbuild/**.
+#                    scripts/**, Dockerfile, cloudbuild/**.
 #
 # Validates without pushing or deploying.
-
-substitutions:
-  _AR_REGION: us-central1
-  _AR_REPO: custom-dc
-  # _PR_BRANCH is set automatically by Cloud Build for PR triggers.
 
 steps:
   # 1. Terraform formatting + validation
@@ -48,32 +43,33 @@ steps:
         export PNPM_HOME="/root/.local/share/pnpm"
         export PATH="$$PNPM_HOME:$$PATH"
         pnpm add -g ajv-cli@5 ajv-formats@3
-        ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d schemas/agent-config.example.json
-        ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d defaults/agent-config.json
+        export NODE_PATH="$$(pnpm root -g)"
+        ajv validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d schemas/agent-config.example.json
+        ajv validate --spec=draft2020 -c ajv-formats -s schemas/agent-config.schema.json -d defaults/agent-config.json
         for t in schemas/theme.example.json \
                  schemas/theme.neutral.example.json \
                  schemas/theme.base-dc.example.json \
                  defaults/theme.json; do
-          ajv-cli validate --spec=draft2020 -c ajv-formats -s schemas/theme.schema.json -d "$$t"
+          ajv validate --spec=draft2020 -c ajv-formats -s schemas/theme.schema.json -d "$$t"
         done
 
-  # 4. Build the multi-stage application image (no push). Confirms Dockerfile +
-  #    linux/amd64 still work.
+  # 4. Build the multi-stage application image (no push) and run an in-container
+  #    smoke test under GKE's containerSecurityContext constraints.
   - id: build-agent
     name: gcr.io/cloud-builders/docker
     entrypoint: bash
     args:
       - '-c'
       - |
-        set -e
-        docker build -t agent-pr:$SHORT_SHA .
-        ARCH=$$(docker inspect --format '{{.Architecture}}' agent-pr:$SHORT_SHA)
-        if [ "$$ARCH" != "amd64" ]; then echo "FATAL: wrong arch $$ARCH"; exit 1; fi
+        set -euo pipefail
+        docker build -t "agent-pr:$SHORT_SHA" .
+        bash scripts/smoke_container.sh "agent-pr:$SHORT_SHA"
 
-  # 5. Agent and deployment lint, type check, and tests. uv installs the exact
-  #    versions in uv.lock, so CI and the image resolve identically. --frozen
-  #    fails the build if uv.lock is out of date with pyproject.toml rather
-  #    than silently re-resolving.
+  # 5. Agent and deployment lint, type check, and tests. Runs on
+  #    python:3.14-slim because dev linters (hadolint-py, shellcheck-py) lack
+  #    musllinux wheels; uv installs matching versions from uv.lock (manylinux
+  #    in CI vs. musllinux/pure-Python in Alpine, where protobuf currently
+  #    falls back to pure Python).
   - id: agent-checks
     name: python:3.14-slim
     entrypoint: bash
@@ -84,8 +80,8 @@ steps:
         cd agent
         pip install --quiet uv==0.10.2
         uv sync --frozen
-        uv run ruff format --check . ../deploy
-        uv run ruff check . ../deploy
+        uv run ruff format --check . ../deploy ../scripts
+        uv run ruff check . ../deploy ../scripts
         uv run mypy
         cd ..
         SH_FILES=$$(find . -name '*.sh' -not -path '*/node_modules/*' -not -path '*/.venv/*' | sed 's|^\./||' | grep -vxFf .lintignore || true)

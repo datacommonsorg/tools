@@ -355,10 +355,36 @@ const SETTLED_STATUSES: ReadonlySet<TurnStatus> = new Set([
 ]);
 
 /**
- * `terminal` reason of a turn ended because chat is disabled. Its error is the
- * operator-configured unavailable message, whose Markdown links render.
+ * Subset of `ErrorType` values (`narratives_agent/telemetry.py`) whose
+ * non-retryable `terminal` error frame carries the operator-configured
+ * `chat.unavailable_message` in `narratives_agent/workflows/chat_pipeline.py`.
  */
-export const CHAT_DISABLED_REASON = 'chat_disabled';
+const UNAVAILABLE_MESSAGE_REASONS: ReadonlySet<string> = new Set([
+  'chat_disabled',
+  'daily_token_budget_exhausted',
+  // Pre-registered for server-side hourly token budget enforcement.
+  'hourly_token_budget_exhausted',
+  'model_armor_unavailable',
+  'classifier_unavailable',
+]);
+
+/**
+ * Reports whether `turn.error` carries the operator-configured
+ * `chat.unavailable_message`.
+ *
+ * Returns `false` when `isRetryable` is `true` or `undefined` (live SSE frames
+ * are normalized to a boolean by `applyTerminal`), or when `terminalReason` is
+ * outside the allowlist. Callers guard `turn.status === 'error' && turn.error`.
+ */
+export function isUnavailableMessageError(
+  turn: Pick<ChatTurn, 'terminalReason' | 'isRetryable'>,
+): boolean {
+  return (
+    turn.isRetryable === false &&
+    turn.terminalReason !== undefined &&
+    UNAVAILABLE_MESSAGE_REASONS.has(turn.terminalReason)
+  );
+}
 
 /** Identifies the HTTP 400 body the agent returns for an unverifiable transcript. */
 const TRANSCRIPT_INVALID_REASON = 'transcript_invalid';
