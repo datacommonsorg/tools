@@ -1114,12 +1114,11 @@ async def run_turn(
     `daily_token_budget_exhausted` or `hourly_token_budget_exhausted`
     (checked daily before hourly) and the same unavailable message when either
     of this instance's rolling Gemini token budgets has been exhausted.
-    Otherwise runs
-    classification first: refuses adversarial or off-domain queries, streams
-    and signs a clarification question when disambiguation is required, or
-    admits the query into the discovery loop, synthesis, and turn signing. A
-    model call that Gemini blocks in any of those phases ends the turn as
-    `refused` with reason `safety_blocked`; the phases let
+    Otherwise runs classification first: refuses adversarial or off-domain
+    queries, streams and signs a clarification question when disambiguation is
+    required, or admits the query into the discovery loop, synthesis, and turn
+    signing. A model call that Gemini blocks in any of those phases ends the
+    turn as `refused` with reason `safety_blocked`; the phases let
     `GeminiBlockedError` propagate here rather than each translating it.
     A query that Model Armor or the classifier cannot screen ends the turn
     as `error` with reason `model_armor_unavailable` or

@@ -105,8 +105,10 @@ class _TokenBudgetRecord(StructuredRecord):
 class DailyTokenBudgetRecord(_TokenBudgetRecord):
     """Holds the `daily_token_budget` record for a budget threshold event.
 
-    A caller cannot pass `severity` or `message`, because the record derives
-    both from `state`.
+    Callers cannot pass `severity`, `message`, `event`, or `schema_version`
+    (`init=False`): `severity` and `message` are derived from `state`, while
+    `event` and `schema_version` are fixed to `DAILY_TOKEN_BUDGET_EVENT` and
+    `DAILY_TOKEN_BUDGET_SCHEMA_VERSION`.
 
     Attributes:
         state: Threshold state reached (`warning` or `exhausted`).
@@ -128,8 +130,10 @@ class DailyTokenBudgetRecord(_TokenBudgetRecord):
 class HourlyTokenBudgetRecord(_TokenBudgetRecord):
     """Holds the `hourly_token_budget` record for a budget threshold event.
 
-    A caller cannot pass `severity` or `message`, because the record derives
-    both from `state`.
+    Callers cannot pass `severity`, `message`, `event`, or `schema_version`
+    (`init=False`): `severity` and `message` are derived from `state`, while
+    `event` and `schema_version` are fixed to `HOURLY_TOKEN_BUDGET_EVENT` and
+    `HOURLY_TOKEN_BUDGET_SCHEMA_VERSION`.
 
     Attributes:
         state: Threshold state reached (`warning` or `exhausted`).
@@ -363,34 +367,52 @@ def _get_token_budgets() -> tuple[
     settings = get_settings()
     daily_limit = settings.daily_token_budget_per_instance
     hourly_limit = settings.hourly_token_budget_per_instance
+    daily: RollingTokenBudget | None = None
+    hourly: RollingTokenBudget | None = None
     init_now: float | None = None
     if daily_limit is not None or hourly_limit is not None:
         init_now = time.monotonic()
+        # Facade calls pass explicit `now=`; pass `time.monotonic` defensively
+        # so any future internal call omitting `now=` uses the current binding.
         if daily_limit is not None:
-            _STATE.daily = RollingTokenBudget(
+            daily = RollingTokenBudget(
                 daily_limit,
                 slot_count=_DAILY_WINDOW_SLOT_COUNT,
                 slot_seconds=_WINDOW_SLOT_SECONDS,
-                # Resolve at call time rather than `__init__`'s import-time
-                # default so runtime `monkeypatch` on `time.monotonic` applies.
                 clock=time.monotonic,
                 now=init_now,
                 on_threshold=_emit_daily_threshold,
             )
         if hourly_limit is not None:
-            _STATE.hourly = RollingTokenBudget(
+            hourly = RollingTokenBudget(
                 hourly_limit,
                 slot_count=_HOURLY_WINDOW_SLOT_COUNT,
                 slot_seconds=_WINDOW_SLOT_SECONDS,
-                # Resolve at call time rather than `__init__`'s import-time
-                # default so runtime `monkeypatch` on `time.monotonic` applies.
                 clock=time.monotonic,
                 now=init_now,
                 on_threshold=_emit_hourly_threshold,
             )
 
+    _STATE.daily = daily
+    _STATE.hourly = hourly
     _STATE.initialized = True
-    return _STATE.daily, _STATE.hourly, init_now
+    return daily, hourly, init_now
+
+
+def _get_active_budgets_with_now() -> (
+    tuple[RollingTokenBudget | None, RollingTokenBudget | None, float] | None
+):
+    """Returns `(daily, hourly, now)` when at least one cap is active.
+
+    Reuses the initializing `time.monotonic()` reading on a cold lazy call so
+    both windows share a single clock read per facade call, and returns `None`
+    without reading the clock when both caps are unset.
+    """
+    daily, hourly, init_now = _get_token_budgets()
+    if daily is None and hourly is None:
+        return None
+    now = time.monotonic() if init_now is None else init_now
+    return daily, hourly, now
 
 
 def init_token_budgets() -> None:
@@ -448,9 +470,10 @@ def init_token_budgets() -> None:
 def get_exhausted_budget_reason() -> ErrorType | None:
     """Returns the error reason for an exhausted token budget, or `None`.
 
-    Reads `time.monotonic()` once when at least one budget is configured so
-    both windows evaluate at the same instant and hourly usage never exceeds
-    daily usage.
+    Reads `time.monotonic()` once when at least one budget is configured and
+    advances both active windows with that same timestamp so neither window's
+    high-water slot lags behind the other and hourly usage never exceeds daily
+    usage.
 
     Returns:
         `ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED` when the daily token cap is
@@ -459,13 +482,15 @@ def get_exhausted_budget_reason() -> ErrorType | None:
         cap is reached, or `None` when token-budget enforcement is disabled or
         usage is below all configured caps.
     """
-    daily, hourly, init_now = _get_token_budgets()
-    if daily is None and hourly is None:
+    active = _get_active_budgets_with_now()
+    if active is None:
         return None
-    now = time.monotonic() if init_now is None else init_now
-    if daily is not None and daily.is_exhausted(now=now):
+    daily, hourly, now = active
+    daily_exhausted = daily is not None and daily.is_exhausted(now=now)
+    hourly_exhausted = hourly is not None and hourly.is_exhausted(now=now)
+    if daily_exhausted:
         return ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    if hourly is not None and hourly.is_exhausted(now=now):
+    if hourly_exhausted:
         return ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
     return None
 
@@ -482,10 +507,10 @@ def record_token_usage(tokens: int) -> None:
     """
     if tokens <= 0:
         return
-    daily, hourly, init_now = _get_token_budgets()
-    if daily is None and hourly is None:
+    active = _get_active_budgets_with_now()
+    if active is None:
         return
-    now = time.monotonic() if init_now is None else init_now
+    daily, hourly, now = active
     if daily is not None:
         daily.record(tokens, now=now)
     if hourly is not None:

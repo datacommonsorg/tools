@@ -618,18 +618,14 @@ as 1-minute slots age out of each rolling window.
 - **Cloud Run:**
 
   ```sh
-  # Set a per-instance daily or hourly cap (`=0` fails startup; combine with
-  # commas inside one `--update-env-vars` flag for a single revision)
+  # Set or adjust per-instance caps in a single revision (either variable may be
+  # passed alone; `=0` fails startup)
   gcloud run services update <instance>-app --region=<region> \
-    --update-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE=<tokens>
-  gcloud run services update <instance>-app --region=<region> \
-    --update-env-vars=HOURLY_TOKEN_BUDGET_PER_INSTANCE=<tokens>
+    --update-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE=<daily>,HOURLY_TOKEN_BUDGET_PER_INSTANCE=<hourly>
 
-  # Disable token-budget enforcement (combine with commas to remove both)
+  # Disable token-budget enforcement (either variable may be passed alone)
   gcloud run services update <instance>-app --region=<region> \
-    --remove-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE
-  gcloud run services update <instance>-app --region=<region> \
-    --remove-env-vars=HOURLY_TOKEN_BUDGET_PER_INSTANCE
+    --remove-env-vars=DAILY_TOKEN_BUDGET_PER_INSTANCE,HOURLY_TOKEN_BUDGET_PER_INSTANCE
   ```
 
   `deploy/terraform-custom-datacommons/modules/main.tf` manages container `env`

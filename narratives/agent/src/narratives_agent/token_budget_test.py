@@ -78,8 +78,10 @@ def _make_budget(
     limit_tokens: int,
     *,
     clock: MonotonicClock,
+    slot_count: int = 4,
+    slot_seconds: int = 60,
 ) -> tuple[RollingTokenBudget, list[_ThresholdEvent]]:
-    """Constructs a `4 * 60s` `RollingTokenBudget` with a threshold log."""
+    """Constructs a `RollingTokenBudget` wired to a recorded event list."""
     events: list[_ThresholdEvent] = []
 
     def _record(state: BudgetEventState, used_tokens: int, limit: int) -> None:
@@ -87,8 +89,8 @@ def _make_budget(
 
     budget = RollingTokenBudget(
         limit_tokens,
-        slot_count=4,
-        slot_seconds=60,
+        slot_count=slot_count,
+        slot_seconds=slot_seconds,
         clock=clock,
         on_threshold=_record,
     )
@@ -1063,24 +1065,113 @@ def test_init_token_budgets_logs_info_without_warning_when_hourly_below_daily(
 
 
 @pytest.mark.parametrize(
-    ("daily_raw", "hourly_raw"),
+    ("daily_raw", "hourly_raw", "turn_tokens", "expected_records"),
     [
-        pytest.param("500", "500", id="equal"),
-        pytest.param("500", "750", id="hourly-greater"),
+        pytest.param(
+            "500",
+            "500",
+            (400, 100),
+            [
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.WARNING,
+                    400,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.WARNING,
+                    400,
+                    500,
+                    3600,
+                ),
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    3600,
+                ),
+            ],
+            id="equal",
+        ),
+        pytest.param(
+            "500",
+            "750",
+            (500, 100, 150),
+            [
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.WARNING,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.WARNING,
+                    600,
+                    750,
+                    3600,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.EXHAUSTED,
+                    750,
+                    750,
+                    3600,
+                ),
+            ],
+            id="hourly-greater",
+        ),
     ],
 )
 def test_init_token_budgets_warns_when_hourly_is_at_or_above_daily(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    structured_lines: list[str],
     daily_raw: str,
     hourly_raw: str,
+    turn_tokens: tuple[int, ...],
+    expected_records: list[_RecordEvent],
 ) -> None:
-    # Test: Non-fatal startup `WARNING` when `hourly >= daily`.
-    # Situation: Both caps are configured with `hourly == daily` or
-    #   `hourly > daily`, and `init_token_budgets()` runs.
+    # Test: Non-fatal startup `WARNING` and runtime semantics when
+    #   `hourly >= daily`.
+    # Situation: Both caps are configured with `hourly == daily` (`500`/`500`)
+    #   or `hourly > daily` (`500`/`750`), `init_token_budgets()` runs, and
+    #   turns (including in-flight overshoot past `daily`) cross both 80% and
+    #   100% of `hourly`.
     # Expectation: Startup succeeds, logs one `INFO` summary and one `WARNING`
     #   naming both environment variables and their values and noting the
-    #   hourly cap is shadowed by the daily cap.
+    #   hourly cap is shadowed by the daily cap; once `daily` is reached,
+    #   `get_exhausted_budget_reason()` returns `DAILY_TOKEN_BUDGET_EXHAUSTED`
+    #   (shadowing hourly refusal) while `hourly_token_budget` `warning` and
+    #   `exhausted` records still emit with `schema_version=1` and
+    #   `window_seconds=3600`.
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
     monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, daily_raw)
     monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, hourly_raw)
     get_settings.cache_clear()
@@ -1097,3 +1188,52 @@ def test_init_token_budgets_warns_when_hourly_is_at_or_above_daily(
     assert hourly_raw in warning_message
     assert daily_raw in warning_message
     assert "shadowed" in warning_message
+
+    daily_limit = int(daily_raw)
+    total_tokens = 0
+    for tokens in turn_tokens:
+        record_token_usage(tokens)
+        total_tokens += tokens
+        expected_reason = (
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+            if total_tokens >= daily_limit
+            else None
+        )
+        assert get_exhausted_budget_reason() is expected_reason
+
+    assert _parse_budget_records(structured_lines) == expected_records
+
+
+def test_daily_lockout_check_still_advances_hourly_high_water_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    structured_lines: list[str],
+) -> None:
+    # Test: Non-short-circuiting hourly slot advance during daily lockout.
+    # Situation: `daily=200` and `hourly=100` are both exhausted at `t=0.0`
+    #   (slot 0). `get_exhausted_budget_reason()` runs at `t=3600.0` (slot 60),
+    #   where daily is still exhausted, then the clock skews backward to
+    #   `t=3540.0` (slot 59) when an in-flight turn records 80 tokens.
+    # Expectation: The check at `t=3600.0` returns
+    #   `DAILY_TOKEN_BUDGET_EXHAUSTED` and still advances hourly to slot 60
+    #   (expiring slot 0), so the backward-skewed write at `t=3540.0` clamps to
+    #   slot 60 and emits `hourly_token_budget` `warning` for `80/100` (not
+    #   suppressed inside slot 59 with stale `280/100`).
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    get_settings.cache_clear()
+
+    record_token_usage(200)
+    structured_lines.clear()
+
+    now = 3600.0
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
+
+    now = 3540.0
+    record_token_usage(80)
+    assert _parse_budget_records(structured_lines) == [
+        ("hourly_token_budget", 1, BudgetEventState.WARNING, 80, 100, 3600),
+    ]
