@@ -99,13 +99,24 @@ metrics across environments.
   build events are scrubbed of `substitutions` and API keys at ingest.
 * The dataset ACL is project owners plus named owners. Raw tables have
   Terraform deletion protection.
+* Terraform state is in a dedicated, versioned bucket readable only by
+  datcom-core and named owners (see [Terraform state](#terraform-state)).
 * Nothing in this directory is a secret, including
   `environments/ci-prod.tfvars`. Never add credentials to tfvars.
 
 ## Runbook
 
 Prerequisites: Terraform 1.14 or later, `gcloud auth application-default
-login`, and access to the state bucket `gs://datcom-terraform-state`.
+login`, and object access to the state bucket.
+
+### Terraform state
+
+State lives in a dedicated bucket, `gs://datcom-ci-service-health-tfstate`
+(prefix `service-health/ci-prod`). It has uniform bucket-level access,
+enforced public access prevention, object versioning (20 noncurrent versions
+kept), and 7-day soft delete. Only `datcom-core@google.com` and named owners
+have object access; project viewers and editors do not. Ask an owner for
+`roles/storage.objectAdmin` on the bucket if you need to plan or apply.
 
 ### Plan and apply
 
