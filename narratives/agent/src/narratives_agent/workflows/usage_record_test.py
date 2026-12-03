@@ -97,8 +97,8 @@ from narratives_agent.analytics.tables import (
 from narratives_agent.analytics.timeseries import analyze_timeseries
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.json_value import JsonObject
+from narratives_agent.logging_setup import MAX_RECORD_LINE_BYTES
 from narratives_agent.telemetry import (
-    MAX_RECORD_LINE_BYTES,
     MAX_TRAFFIC_TYPE_CHARS,
     TURN_PHASES,
     ErrorType,

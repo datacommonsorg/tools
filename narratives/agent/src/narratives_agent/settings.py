@@ -64,6 +64,9 @@ HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV = "HOURLY_TOKEN_BUDGET_PER_INSTANCE"
 # Environment variable name of the debug report mode override.
 DEBUG_REPORT_ENV = "DEBUG_REPORT"
 
+# Environment variable name of the log line format.
+LOG_FORMAT_ENV = "LOG_FORMAT"
+
 # Environment variable names of the optional reCAPTCHA Enterprise site keys.
 RECAPTCHA_SESSION_SITE_KEY_ENV = "RECAPTCHA_SESSION_SITE_KEY"
 RECAPTCHA_CHECKBOX_SITE_KEY_ENV = "RECAPTCHA_CHECKBOX_SITE_KEY"
@@ -271,9 +274,12 @@ def _default_defaults_dir(data: dict[str, Any]) -> Path:
 # Mode controlling turn debug report emission and debug panel display.
 type DebugReportMode = Literal["off", "on", "flag"]
 
+# Format of the application and Uvicorn log lines.
+type LogFormat = Literal["json", "text"]
 
-def _normalize_debug_report_mode(value: object) -> object:
-    """Normalizes string debug report mode values to lower case."""
+
+def _normalize_mode_value(value: object) -> object:
+    """Normalizes a string debug report mode or log format to lower case."""
     return value.strip().lower() if isinstance(value, str) else value
 
 
@@ -285,8 +291,9 @@ _OptionalEnvBool = Annotated[
     bool | None, BeforeValidator(_parse_optional_env_bool)
 ]
 _DebugReportMode = Annotated[
-    DebugReportMode, BeforeValidator(_normalize_debug_report_mode)
+    DebugReportMode, BeforeValidator(_normalize_mode_value)
 ]
+_LogFormat = Annotated[LogFormat, BeforeValidator(_normalize_mode_value)]
 
 
 class Settings(BaseSettings):
@@ -427,6 +434,10 @@ class Settings(BaseSettings):
 
     # Optional commit or build SHA surfaced in turn debug reports.
     build_sha: str | None = None
+
+    # "json" writes application and Uvicorn logs to stdout as JSON entries
+    # with a Cloud Logging `severity`. "text" writes text, mostly to stderr.
+    log_format: _LogFormat = "json"
 
     # Optional reCAPTCHA Enterprise session-token site key (`waf=session`)
     # injected into `#runtime-config` when serving `index.html`.

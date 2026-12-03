@@ -49,8 +49,8 @@ from narratives_agent.analytics.tables import (
 )
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini.schemas import QueryPattern
+from narratives_agent.logging_setup import MAX_RECORD_LINE_BYTES
 from narratives_agent.telemetry import (
-    MAX_RECORD_LINE_BYTES,
     NESTED_PHASES,
     TURN_PHASES,
     ErrorType,
