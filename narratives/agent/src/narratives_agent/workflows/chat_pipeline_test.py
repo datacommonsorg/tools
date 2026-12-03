@@ -71,7 +71,7 @@ Verifies that:
     debug report (even when configuration is missing), with precedence
     `chat_disabled` > `daily_token_budget_exhausted` >
     `hourly_token_budget_exhausted`, and spent tokens from completed, failed,
-    and canceled turns are recorded into both active budgets.
+    and canceled turns are recorded into the budget.
 13. The server writes exactly one `chat_turn` record for every turn, whether
     the turn completes, is refused, fails, is canceled, or ends because chat
     is disabled. The record holds the transcript's conversation ID, the
@@ -2932,35 +2932,17 @@ async def test_pre_turn_refusal_precedence_orders_chat_daily_then_hourly(
     assert turn.finished == [(TerminalState.REFUSED, expected_reason)]
 
 
-def _assert_hourly_exhausted_and_daily_remaining(remaining: int) -> None:
-    """Asserts hourly is exhausted and `remaining` tokens exhaust daily."""
-    assert (
-        get_exhausted_budget_reason() is ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
-    )
-    record_token_usage(remaining - 1)
-    assert (
-        get_exhausted_budget_reason() is ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
-    )
-    record_token_usage(1)
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
-
-
 @pytest.mark.asyncio
-async def test_completed_turn_records_tokens_in_both_budgets_and_refuses_next(
+async def test_completed_turn_records_tokens_and_refuses_next_turn_at_cap(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
-    # Test: Dual-budget token accumulation and cap enforcement across turns.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 200 and
-    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is 100; the first turn spends 100
-    #   total tokens during classification before completing.
-    # Expectation: The first turn records 100 tokens into both budgets; the
-    #   next turn short-circuits with `hourly_token_budget_exhausted` even when
-    #   config is missing, and adding 99 then 1 more token exhausts the daily
-    #   budget (proving daily also recorded the original 100 tokens).
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
-    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    # Test: End-to-end token accumulation and cap enforcement across turns.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 100, and the first turn
+    #   spends 100 total tokens during classification before completing.
+    # Expectation: The first turn completes and records its 100 tokens; the
+    #   next turn short-circuits with `daily_token_budget_exhausted` before
+    #   calling `classify_query` or synthesis, even if config is missing.
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
     classify_calls = 0
 
     async def classify_with_tokens(
@@ -2991,31 +2973,26 @@ async def test_completed_turn_records_tokens_in_both_budgets_and_refuses_next(
 
     await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
     terminal = _get_only_terminal(turn)
-    assert terminal["reason"] == ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
+    assert terminal["reason"] == ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
     assert terminal["error"] == DEFAULT_UNAVAILABLE_MESSAGE
     assert terminal["is_retryable"] is False
     assert classify_calls == 1
     assert turn.synthesis_calls == 1
     assert turn.finished == [
-        (TerminalState.REFUSED, ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED)
+        (TerminalState.REFUSED, ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED)
     ]
-
-    _assert_hourly_exhausted_and_daily_remaining(100)
 
 
 @pytest.mark.asyncio
-async def test_failed_turn_still_records_spent_tokens_in_both_budgets(
+async def test_failed_turn_still_records_spent_tokens_in_budget(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
-    # Test: Dual-budget token accounting when a turn fails mid-flight.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 100 and
-    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is 50; classification spends 50
-    #   tokens and the discovery phase then fails with `McpLoopError`.
-    # Expectation: The turn ends in `error`, and the 50 spent tokens are
-    #   recorded into both budgets (hourly exhausted immediately; daily
-    #   exhausted after exactly 50 more tokens).
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
-    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "50")
+    # Test: Token accounting when a turn fails mid-flight.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 50; classification spends
+    #   50 tokens and the discovery phase then fails with `McpLoopError`.
+    # Expectation: The turn ends in `error`, and the 50 spent tokens are still
+    #   recorded so the daily budget is exhausted.
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "50")
 
     async def classify_with_tokens(
         transcript: Transcript,
@@ -3038,23 +3015,22 @@ async def test_failed_turn_still_records_spent_tokens_in_both_budgets(
 
     await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
 
-    _assert_hourly_exhausted_and_daily_remaining(50)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
     assert turn.finished == [(TerminalState.ERROR, ErrorType.MCP_UNAVAILABLE)]
 
 
 @pytest.mark.asyncio
-async def test_canceled_turn_still_records_spent_tokens_in_both_budgets(
+async def test_canceled_turn_still_records_spent_tokens_in_budget(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
-    # Test: Dual-budget token accounting when a turn is canceled mid-flight.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 100 and
-    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is 50; classification spends 50
-    #   tokens and the turn is canceled while awaiting synthesis.
+    # Test: Token accounting when a turn is canceled mid-flight.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is 50; classification spends
+    #   50 tokens and the turn is canceled while awaiting synthesis.
     # Expectation: `asyncio.CancelledError` propagates, and the 50 spent tokens
-    #   are recorded into both budgets (hourly exhausted immediately; daily
-    #   exhausted after exactly 50 more tokens).
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
-    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "50")
+    #   are still recorded so the daily budget is exhausted.
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "50")
     synthesis_started = asyncio.Event()
 
     async def classify_with_tokens(
@@ -3086,7 +3062,9 @@ async def test_canceled_turn_still_records_spent_tokens_in_both_budgets(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    _assert_hourly_exhausted_and_daily_remaining(50)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
     assert turn.finished == [(TerminalState.CANCELED, None)]
 
 

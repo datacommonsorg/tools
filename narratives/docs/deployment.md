@@ -581,20 +581,20 @@ single-variable reductions of the daily cap cannot crash-loop pods) and emits a
 startup `WARNING`: pre-turn refusal is shadowed by the daily cap, while
 `hourly_token_budget` threshold telemetry still emits.
 
-Both windows share a single `time.monotonic()` read on every check and write,
-so hourly usage never exceeds daily usage across slot boundaries. Pre-turn
-checks run in strict order: `chat_disabled` takes precedence over
-`daily_token_budget_exhausted`, which takes precedence over
-`hourly_token_budget_exhausted`. Once an instance reaches or exceeds an active
-cap, `POST /agent/chat/stream` immediately ends new turns with a non-retryable
-terminal error frame (`reason: "daily_token_budget_exhausted"` or
-`"hourly_token_budget_exhausted"`, `is_retryable: false`) carrying the
-effective `chat.unavailable_message` (or `UNAVAILABLE_MESSAGE`), before calling
-Model Armor, Gemini, or MCP. `/healthz` and `/agent/health` keep answering
-`200`. In a multi-replica environment, an exhausted instance still receives
-routed requests and returns this error even while sibling replicas still have
-tokens remaining in their windows; uneven errors are expected under
-per-instance tracking until global or per-user tracking is introduced.
+Both windows are evaluated together, so hourly usage is always a subset of
+daily usage across slot boundaries. Pre-turn checks run in strict order:
+`chat_disabled` takes precedence over `daily_token_budget_exhausted`, which
+takes precedence over `hourly_token_budget_exhausted`. Once an instance reaches
+or exceeds an active cap, `POST /agent/chat/stream` immediately ends new turns
+with a non-retryable terminal error frame
+(`reason: "daily_token_budget_exhausted"` or `"hourly_token_budget_exhausted"`,
+`is_retryable: false`) carrying the effective `chat.unavailable_message` (or
+`UNAVAILABLE_MESSAGE`), before calling Model Armor, Gemini, or MCP. `/healthz`
+and `/agent/health` keep answering `200`. In a multi-replica environment, an
+exhausted instance still receives routed requests and returns this error even
+while sibling replicas still have tokens remaining in their windows; uneven
+errors are expected under per-instance tracking until global or per-user
+tracking is introduced.
 
 Turns already in flight finish and record tokens from their completed Gemini
 calls in `finally` against every active window. Because the SDK reports token
@@ -675,9 +675,7 @@ as 1-minute slots age out of each rolling window.
   at 100% (`state: "exhausted"`, severity `ERROR`), debounced independently per
   rolling window (each state re-arms once its emitting 1-minute slot expires;
   restarts and rollouts reset cooldown timers to zero), suitable for Cloud
-  Logging alerts (see
-  [The `daily_token_budget` record](#the-daily_token_budget-record) and
-  [The `hourly_token_budget` record](#the-hourly_token_budget-record)).
+  Logging alerts (see [Token budget records](#token-budget-records)).
 - **Startup logging:** At startup, the server writes one plain-text application
   `INFO` log line stating the active per-instance daily and/or hourly limits
   (or noting that both variables are unset or blank and enforcement is
@@ -1239,53 +1237,38 @@ starts after turn 0 without a summary), `non_contiguous_turns`,
 include the conversation ID or any other value from the request, because a
 rejected request does not have a verified conversation ID.
 
-#### The `daily_token_budget` record
+#### Token budget records
 
-When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes a
-`daily_token_budget` record (`schema_version` 2) when cumulative usage in its
-rolling 24-hour window (`86400` seconds, tracked in 1,440 one-minute monotonic
-slots) is at or above 80% (`warning`) or 100% (`exhausted`) of the cap. Records
-emit only when a turn records positive tokens, so continuous exhaustion across a
-cooldown boundary does not re-emit until capacity frees and a new turn records
-positive tokens (`chat_turn` records reflect active refused turns). Each state
-is debounced independently for 1,440 slots and re-arms once its emitting slot
-expires; pod restarts and rollouts reset both the rolling window and threshold
-cooldown timers to zero:
+When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is
+configured, each instance writes a structured threshold record when cumulative
+usage in that rolling window (tracked in one-minute monotonic slots) is at or
+above 80% (`warning`) or 100% (`exhausted`) of the cap. Records emit only when
+a turn records positive tokens, so continuous exhaustion across a cooldown
+boundary does not re-emit until capacity frees and a new turn records positive
+tokens (`chat_turn` records reflect active refused turns). Each state is
+debounced independently for one full window of slots and re-arms once its
+emitting slot expires; pod restarts and rollouts reset both the rolling windows
+and threshold cooldown timers to zero.
 
-| Key | Type | Value |
-| :--- | :--- | :--- |
-| `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
-| `message` | string | `daily token budget <state>` |
-| `event` | string | `daily_token_budget` |
-| `schema_version` | integer | `2` |
-| `state` | string | `warning` or `exhausted` |
-| `used_tokens` | integer | Cumulative Gemini tokens in the active window |
-| `limit_tokens` | integer | Configured per-instance daily token cap |
-| `window_seconds` | integer | Rolling window duration in seconds (`86400`) |
-
-#### The `hourly_token_budget` record
-
-When `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes an
-`hourly_token_budget` record (`schema_version` 1) when cumulative usage in its
-rolling 1-hour window (`3600` seconds, tracked in 60 one-minute monotonic
-slots) is at or above 80% (`warning`) or 100% (`exhausted`) of the cap. Records
-emit only when a turn records positive tokens, so continuous exhaustion across
-a cooldown boundary does not re-emit until capacity frees and a new turn
-records positive tokens (`chat_turn` records reflect active refused turns).
-Each state is debounced independently for 60 slots and re-arms once its
-emitting slot expires; pod restarts and rollouts reset both the rolling window
-and threshold cooldown timers to zero:
+Both records share the same keys:
 
 | Key | Type | Value |
 | :--- | :--- | :--- |
 | `severity` | string | `WARNING` at 80%, `ERROR` at 100% |
-| `message` | string | `hourly token budget <state>` |
-| `event` | string | `hourly_token_budget` |
-| `schema_version` | integer | `1` |
+| `message` | string | `<daily\|hourly> token budget <state>` |
+| `event` | string | `daily_token_budget` or `hourly_token_budget` |
+| `schema_version` | integer | `2` (daily) or `1` (hourly) |
 | `state` | string | `warning` or `exhausted` |
 | `used_tokens` | integer | Cumulative Gemini tokens in the active window |
-| `limit_tokens` | integer | Configured per-instance hourly token cap |
-| `window_seconds` | integer | Rolling window duration in seconds (`3600`) |
+| `limit_tokens` | integer | Configured per-instance cap for the window |
+| `window_seconds` | integer | Rolling window duration in seconds |
+
+Values that differ between the two windows:
+
+| Window | Environment variable | `event` | `schema_version` | `window_seconds` | Slots |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Daily (24h) | `DAILY_TOKEN_BUDGET_PER_INSTANCE` | `daily_token_budget` | `2` | `86400` | `1440` |
+| Hourly (1h) | `HOURLY_TOKEN_BUDGET_PER_INSTANCE` | `hourly_token_budget` | `1` | `3600` | `60` |
 
 #### The turn span
 

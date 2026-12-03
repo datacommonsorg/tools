@@ -309,32 +309,25 @@ class RollingTokenBudget:
         self._emit_thresholds(current_slot)
 
 
-def _emit_daily_threshold(
-    state: BudgetEventState, used_tokens: int, limit_tokens: int
-) -> None:
-    """Writes a structured `daily_token_budget` threshold record."""
-    write_structured_record(
-        DailyTokenBudgetRecord(
-            state=state,
-            used_tokens=used_tokens,
-            limit_tokens=limit_tokens,
-            window_seconds=_DAILY_WINDOW_SECONDS,
-        )
-    )
+def _make_threshold_emitter(
+    record_cls: type[DailyTokenBudgetRecord] | type[HourlyTokenBudgetRecord],
+    window_seconds: int,
+) -> ThresholdCallback:
+    """Returns a callback that writes structured records for one window."""
 
-
-def _emit_hourly_threshold(
-    state: BudgetEventState, used_tokens: int, limit_tokens: int
-) -> None:
-    """Writes a structured `hourly_token_budget` threshold record."""
-    write_structured_record(
-        HourlyTokenBudgetRecord(
-            state=state,
-            used_tokens=used_tokens,
-            limit_tokens=limit_tokens,
-            window_seconds=_HOURLY_WINDOW_SECONDS,
+    def _emit(
+        state: BudgetEventState, used_tokens: int, limit_tokens: int
+    ) -> None:
+        write_structured_record(
+            record_cls(
+                state=state,
+                used_tokens=used_tokens,
+                limit_tokens=limit_tokens,
+                window_seconds=window_seconds,
+            )
         )
-    )
+
+    return _emit
 
 
 @dataclass
@@ -350,26 +343,23 @@ _STATE = _BudgetState()
 
 
 def _get_token_budgets() -> tuple[
-    RollingTokenBudget | None, RollingTokenBudget | None, float | None
+    RollingTokenBudget | None, RollingTokenBudget | None
 ]:
-    """Returns cached `(daily, hourly, init_now)` per-instance token budgets.
+    """Returns cached `(daily, hourly)` per-instance token budgets.
 
     Snapshots `DAILY_TOKEN_BUDGET_PER_INSTANCE` and
     `HOURLY_TOKEN_BUDGET_PER_INSTANCE` once via `get_settings()` (until
     `reset_token_budgets()`), using a single `time.monotonic()` read across
     both windows when at least one cap is set so both start on the same slot.
-    Returns that timestamp as `init_now` on the initializing call (and `None`
-    otherwise, or when both caps are unset, avoiding any clock read).
     """
     if _STATE.initialized:
-        return _STATE.daily, _STATE.hourly, None
+        return _STATE.daily, _STATE.hourly
 
     settings = get_settings()
     daily_limit = settings.daily_token_budget_per_instance
     hourly_limit = settings.hourly_token_budget_per_instance
     daily: RollingTokenBudget | None = None
     hourly: RollingTokenBudget | None = None
-    init_now: float | None = None
     if daily_limit is not None or hourly_limit is not None:
         init_now = time.monotonic()
         # Facade calls pass explicit `now=`; pass `time.monotonic` defensively
@@ -381,7 +371,9 @@ def _get_token_budgets() -> tuple[
                 slot_seconds=_WINDOW_SLOT_SECONDS,
                 clock=time.monotonic,
                 now=init_now,
-                on_threshold=_emit_daily_threshold,
+                on_threshold=_make_threshold_emitter(
+                    DailyTokenBudgetRecord, _DAILY_WINDOW_SECONDS
+                ),
             )
         if hourly_limit is not None:
             hourly = RollingTokenBudget(
@@ -390,13 +382,15 @@ def _get_token_budgets() -> tuple[
                 slot_seconds=_WINDOW_SLOT_SECONDS,
                 clock=time.monotonic,
                 now=init_now,
-                on_threshold=_emit_hourly_threshold,
+                on_threshold=_make_threshold_emitter(
+                    HourlyTokenBudgetRecord, _HOURLY_WINDOW_SECONDS
+                ),
             )
 
     _STATE.daily = daily
     _STATE.hourly = hourly
     _STATE.initialized = True
-    return daily, hourly, init_now
+    return daily, hourly
 
 
 def _get_active_budgets_with_now() -> (
@@ -404,15 +398,14 @@ def _get_active_budgets_with_now() -> (
 ):
     """Returns `(daily, hourly, now)` when at least one cap is active.
 
-    Reuses the initializing `time.monotonic()` reading on a cold lazy call so
-    both windows share a single clock read per facade call, and returns `None`
-    without reading the clock when both caps are unset.
+    Reads `time.monotonic()` once so both active windows share the same
+    timestamp, and returns `None` without reading the clock when both caps are
+    unset.
     """
-    daily, hourly, init_now = _get_token_budgets()
+    daily, hourly = _get_token_budgets()
     if daily is None and hourly is None:
         return None
-    now = time.monotonic() if init_now is None else init_now
-    return daily, hourly, now
+    return daily, hourly, time.monotonic()
 
 
 def init_token_budgets() -> None:
@@ -421,7 +414,7 @@ def init_token_budgets() -> None:
     Emits a non-fatal `WARNING` when both caps are configured and the hourly
     cap is greater than or equal to the daily cap.
     """
-    daily, hourly, _ = _get_token_budgets()
+    daily, hourly = _get_token_budgets()
     if daily is None and hourly is None:
         logger.info(
             "%s and %s are unset or blank; per-instance token-budget "

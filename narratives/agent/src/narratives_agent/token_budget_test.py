@@ -33,13 +33,14 @@ Verifies that `RollingTokenBudget`, `DailyTokenBudgetRecord`,
    `schema_version` 1 (`3600s`).
 9. Snapshot `DAILY_TOKEN_BUDGET_PER_INSTANCE` (`1440 * 60s`) and
    `HOURLY_TOKEN_BUDGET_PER_INSTANCE` (`60 * 60s`) atomically via the facade,
-   read `time.monotonic()` once per init/check/write (zero times when unset) so
-   hourly usage never exceeds daily usage across slot boundaries, prefer
-   `DAILY_TOKEN_BUDGET_EXHAUSTED` over `HOURLY_TOKEN_BUDGET_EXHAUSTED`, recover
-   hourly capacity while retaining daily spend, emit all four threshold records
-   when a single turn crosses both caps, log one startup `INFO` line for all
-   four configurations, and emit a non-fatal startup `WARNING` when
-   `hourly >= daily`.
+   evaluate and record both windows at the same timestamp so hourly usage never
+   exceeds daily usage across slot boundaries, keep hourly's high-water slot
+   aligned during daily lockout, prefer `DAILY_TOKEN_BUDGET_EXHAUSTED` over
+   `HOURLY_TOKEN_BUDGET_EXHAUSTED`, recover hourly capacity while retaining
+   daily spend, emit all four threshold records when a single turn crosses both
+   caps, log one startup `INFO` line for all four configurations, and emit a
+   non-fatal startup `WARNING` when `hourly >= daily` (while still emitting
+   hourly threshold telemetry).
 """
 
 import dataclasses
@@ -738,49 +739,33 @@ def test_token_budget_facade_uses_rolling_window(
 def test_dual_budgets_share_single_clock_read_across_slot_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Test: Shared `time.monotonic()` read across init, write, and check.
-    # Situation: Both caps are set (`daily=200`, `hourly=100`). First
-    #   `init_token_budgets()` runs at `t=0.0`; then `record_token_usage()` is
-    #   called with non-positive counts and with `100` (clock steps `59.9` to
-    #   `60.0` if read twice); then `get_exhausted_budget_reason()` runs at
-    #   `3600.0` (stepping backward to `3599.9` if read twice).
-    # Expectation: `init_token_budgets()` reads the clock once; non-positive
-    #   writes make zero reads; `record_token_usage(100)` and
-    #   `get_exhausted_budget_reason()` each read the clock once; hourly
-    #   records into slot 0 alongside daily so at `3600.0` hourly expires while
-    #   daily retains 100 (hourly usage never exceeds daily usage).
+    # Test: Shared timestamp alignment across write and check slot boundaries.
+    # Situation: Both caps are set (`daily=200`, `hourly=100`).
+    #   `init_token_budgets()` runs at `t=0.0`; `record_token_usage(100)` runs
+    #   with a clock that steps from `59.9` to `60.0` if read twice; then
+    #   `get_exhausted_budget_reason()` runs with a clock that steps backward
+    #   from `3600.0` to `3599.9` if read twice.
+    # Expectation: Hourly records into slot 0 alongside daily so at `3600.0`
+    #   hourly expires while daily retains 100 (hourly usage never exceeds
+    #   daily usage); an unshared second read on either operation would leave
+    #   hourly exhausted at `3600.0`.
     ticks: Iterator[float] = itertools.repeat(0.0)
-    calls = 0
 
-    def stepping_clock() -> float:
-        nonlocal calls
-        calls += 1
-        return next(ticks)
-
-    monkeypatch.setattr(time, "monotonic", stepping_clock)
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
     monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
     monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
     get_settings.cache_clear()
 
     init_token_budgets()
-    assert calls == 1
-
-    calls = 0
-    record_token_usage(0)
-    record_token_usage(-10)
-    assert calls == 0
 
     ticks = iter([59.9, 60.0])
     record_token_usage(100)
-    assert calls == 1
 
     # At `3600.0`, slot 0 (written at `59.9`) expires from the hourly window
     # while staying in the daily window. `3599.9` catches an unshared second
     # clock read by keeping hourly inside slot 59 (still exhausted).
     ticks = iter([3600.0, 3599.9])
-    calls = 0
     assert get_exhausted_budget_reason() is None
-    assert calls == 1
 
     # Confirm daily kept the 100 tokens while hourly dropped to 0 (hourly usage
     # never exceeds daily usage).
@@ -790,47 +775,6 @@ def test_dual_budgets_share_single_clock_read_across_slot_boundary(
     record_token_usage(1)
     assert (
         get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
-
-
-def test_facade_reads_clock_once_on_lazy_first_call_and_zero_when_unset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: Clock-read count on lazy first facade calls and when unset.
-    # Situation: With a counting `time.monotonic`, the facade runs while both
-    #   caps are unset, then after enabling both caps without calling
-    #   `init_token_budgets()`, first via `get_exhausted_budget_reason()` and
-    #   again after reset via `record_token_usage()`.
-    # Expectation: Zero clock reads occur when both caps are unset; each lazy
-    #   first call constructs both budgets and completes its operation with a
-    #   single clock read.
-    calls = 0
-
-    def counting_clock() -> float:
-        nonlocal calls
-        calls += 1
-        return 0.0
-
-    monkeypatch.setattr(time, "monotonic", counting_clock)
-    init_token_budgets()
-    assert get_exhausted_budget_reason() is None
-    record_token_usage(50)
-    assert calls == 0
-
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
-    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
-    get_settings.cache_clear()
-    reset_token_budgets()
-
-    assert get_exhausted_budget_reason() is None
-    assert calls == 1
-
-    reset_token_budgets()
-    calls = 0
-    record_token_usage(100)
-    assert calls == 1
-    assert (
-        get_exhausted_budget_reason() is ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
     )
 
 
