@@ -915,15 +915,18 @@ error and access logs, to stdout as one JSON entry with these keys:
 | `message` | Always | The formatted log message |
 | `logger` | Always | Name of the logger, such as `narratives_agent.config` |
 | `stack_trace` | With an exception | The traceback, ending with the exception |
-| `is_truncated` | Only when `true` | The server shortened the entry |
+| `is_entry_truncated` | Only when `true` | The server shortened the entry |
 
 An entry longer than 14 KiB loses the start of its `stack_trace` and then the
-end of its `message`. Unlike a structured record, an entry can hold request
-data: an access log `message` holds the client address and the request path
-with its query string, and a `stack_trace` holds exception messages. With
-`LOG_FORMAT=text` instead of the default `json`, the server writes these
-records as plain text, mostly to stderr, and Cloud Logging does not read a
-level from them. Structured records and spans are JSON on stdout either way.
+end of its `message`, and it has `is_entry_truncated`. That key is separate
+from `is_truncated` in a `chat_turn` record, which says that the search for
+data stopped at a limit. Unlike a structured record, an entry can hold
+request data: an access log `message` holds the client address and the
+request path with its query string, and a `stack_trace` holds exception
+messages. With `LOG_FORMAT=text` instead of the default `json`, the server
+writes these records as plain text, mostly to stderr, and Cloud Logging does
+not read a level from them. Structured records and spans are JSON on stdout
+either way.
 
 #### The `chat_turn` record
 

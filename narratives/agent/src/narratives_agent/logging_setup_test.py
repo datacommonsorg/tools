@@ -20,23 +20,31 @@ Verifies that `configure_logging`:
 2. Writes the traceback of an exception as `stack_trace` inside the same
    line, and does not write any other attribute of a record.
 3. Keeps a line within `MAX_RECORD_LINE_BYTES`, shortening the traceback
-   from its start and then the message from its end, and marks a shortened
-   entry with `is_truncated`.
+   from its start and then the message from its end to the most characters
+   that fit, and marks a shortened entry with `is_entry_truncated`. The limit
+   also holds for a long logger name.
 4. Replaces a code point that UTF-8 cannot encode.
 5. Does not raise into the caller when a write fails.
 6. Does not wrap or repeat a structured record.
-7. Sends Uvicorn's error and access records through the same handler, and
+7. Sends Uvicorn's error and access records through the same handler, also
+   when a log configuration gives `uvicorn.error` a handler of its own, and
    does not turn on an access log that Uvicorn turned off.
 8. Is idempotent, replaces the handler of an earlier call, keeps the root
    handlers of other code, and sets the root level to `INFO`.
 9. In the `text` format, writes plain text to stderr and leaves Uvicorn's
    loggers unchanged.
+
+Verifies that `StdoutLineHandler` writes the bare message unless it has a
+formatter, and passes a failed write to `handleError`, and that importing the
+module does not load the telemetry dependencies.
 """
 
+import copy
 import io
 import json
 import logging
 import logging.config
+import subprocess
 import sys
 from collections.abc import Iterator
 
@@ -44,10 +52,13 @@ import pytest
 import uvicorn
 from uvicorn.config import LOGGING_CONFIG
 
-from narratives_agent import telemetry
-from narratives_agent.logging_setup import configure_logging
+from narratives_agent import logging_setup, telemetry
+from narratives_agent.logging_setup import (
+    MAX_RECORD_LINE_BYTES,
+    StdoutLineHandler,
+    configure_logging,
+)
 from narratives_agent.settings import LogFormat
-from narratives_agent.telemetry import MAX_RECORD_LINE_BYTES
 
 pytestmark = pytest.mark.usefixtures("restore_logging_state")
 
@@ -58,6 +69,18 @@ _LOGGER_NAME = "narratives_agent.logging_setup_test"
 _EMPTY_MESSAGE_LINE = (
     f'{{"severity":"INFO","message":"","logger":"{_LOGGER_NAME}"}}'
 )
+
+# A character outside the Basic Multilingual Plane, and the bytes that it
+# takes in a line, where JSON writes it as two `\uXXXX` escapes.
+_NON_BMP_CHARACTER = "\U0001f600"
+_NON_BMP_CHARACTER_LINE_BYTES = 12
+
+# The modules that `logging_setup` must not load, so that the local
+# development entry point starts without them.
+_TELEMETRY_MODULES = ("narratives_agent.telemetry", "fastapi", "opentelemetry")
+
+# The subprocess that imports the module is stopped after this long.
+_IMPORT_TIMEOUT_SECONDS = 60
 
 # The format string and the arguments of a Uvicorn access log call.
 _ACCESS_LOG_FORMAT = '%s - "%s %s HTTP/%s" %d'
@@ -88,7 +111,7 @@ def structured_record_stdout() -> Iterator[None]:
     level is restored afterward.
     """
     logger = telemetry._turn_logger
-    handler = telemetry.StdoutLineHandler()
+    handler = StdoutLineHandler()
     previous_level = logger.level
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
@@ -261,9 +284,9 @@ def test_an_entry_is_marked_truncated_only_past_the_size_limit(
     # Situation: One record has a message that makes its line exactly
     #   `MAX_RECORD_LINE_BYTES` long. A second record has one character more.
     # Expectation: The first line has the whole message and does not have
-    #   the `is_truncated` key. The second line is also exactly at the limit,
-    #   has `is_truncated` set to `true` as its last key, and holds the start
-    #   of the message.
+    #   the `is_entry_truncated` key. The second line is also exactly at the
+    #   limit, has `is_entry_truncated` set to `true` as its last key, and
+    #   holds the start of the message.
     fitting = "x" * (MAX_RECORD_LINE_BYTES - len(_EMPTY_MESSAGE_LINE))
     configure_logging("json")
 
@@ -273,11 +296,16 @@ def test_an_entry_is_marked_truncated_only_past_the_size_limit(
     at_limit, over_limit = _read_stdout_lines(capsys)
     assert len(at_limit.encode("utf-8")) == MAX_RECORD_LINE_BYTES
     assert json.loads(at_limit)["message"] == fitting
-    assert "is_truncated" not in json.loads(at_limit)
+    assert "is_entry_truncated" not in json.loads(at_limit)
     shortened = json.loads(over_limit)
     assert len(over_limit.encode("utf-8")) == MAX_RECORD_LINE_BYTES
-    assert list(shortened) == ["severity", "message", "logger", "is_truncated"]
-    assert shortened["is_truncated"] is True
+    assert list(shortened) == [
+        "severity",
+        "message",
+        "logger",
+        "is_entry_truncated",
+    ]
+    assert shortened["is_entry_truncated"] is True
     assert fitting.startswith(shortened["message"])
 
 
@@ -299,7 +327,7 @@ def test_an_oversized_message_of_escaped_characters_fits_the_size_limit(
     (line,) = _read_stdout_lines(capsys)
     entry = json.loads(line)
     assert len(line.encode("utf-8")) <= MAX_RECORD_LINE_BYTES
-    assert entry["is_truncated"] is True
+    assert entry["is_entry_truncated"] is True
     assert entry["message"]
     assert message.startswith(entry["message"])
 
@@ -324,7 +352,7 @@ def test_an_oversized_traceback_keeps_its_final_line(
     (line,) = _read_stdout_lines(capsys)
     entry = json.loads(line)
     assert len(line.encode("utf-8")) <= MAX_RECORD_LINE_BYTES
-    assert entry["is_truncated"] is True
+    assert entry["is_entry_truncated"] is True
     assert entry["message"] == "Chat turn failed"
     assert not entry["stack_trace"].startswith("Traceback")
     assert entry["stack_trace"].endswith("RuntimeError: final failure")
@@ -350,10 +378,57 @@ def test_an_oversized_message_does_not_remove_the_end_of_the_traceback(
     (line,) = _read_stdout_lines(capsys)
     entry = json.loads(line)
     assert len(line.encode("utf-8")) <= MAX_RECORD_LINE_BYTES
-    assert entry["is_truncated"] is True
+    assert entry["is_entry_truncated"] is True
     assert entry["stack_trace"].endswith("RuntimeError: final failure")
     assert entry["message"]
     assert message.startswith(entry["message"])
+
+
+def test_an_oversized_mixed_message_keeps_the_most_that_fits(
+    any_level_logger: logging.Logger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Test: How much of an oversized message the entry keeps.
+    # Situation: The message starts with ASCII characters, which take one
+    #   byte of the line each, and ends with characters that take twelve.
+    #   The whole message is longer than the limit.
+    # Expectation: The line is within `MAX_RECORD_LINE_BYTES` and less than
+    #   one twelve-byte character short of it, so the entry keeps the
+    #   longest start of the message that fits.
+    message = "a" * 10_000 + _NON_BMP_CHARACTER * 1_000
+    configure_logging("json")
+
+    any_level_logger.info(message)
+
+    (line,) = _read_stdout_lines(capsys)
+    entry = json.loads(line)
+    assert len(line) <= MAX_RECORD_LINE_BYTES
+    assert len(line) > MAX_RECORD_LINE_BYTES - _NON_BMP_CHARACTER_LINE_BYTES
+    assert entry["is_entry_truncated"] is True
+    assert message.startswith(entry["message"])
+
+
+def test_a_long_logger_name_fits_the_size_limit(
+    any_level_logger: logging.Logger, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Test: The size limit when the logger name alone is too long.
+    # Situation: The name of the logger is longer than
+    #   `MAX_RECORD_LINE_BYTES`. The record has a long message and a
+    #   traceback whose last 1,000 characters take twelve bytes each.
+    # Expectation: The line is within `MAX_RECORD_LINE_BYTES` and is marked
+    #   truncated, and `logger` holds an end of the name.
+    logger = any_level_logger.getChild("n" * (MAX_RECORD_LINE_BYTES + 1))
+    configure_logging("json")
+
+    try:
+        raise ValueError(_NON_BMP_CHARACTER * 2_000)
+    except ValueError:
+        logger.exception("m" * (MAX_RECORD_LINE_BYTES + 1))
+
+    (line,) = _read_stdout_lines(capsys)
+    entry = json.loads(line)
+    assert len(line.encode("utf-8")) <= MAX_RECORD_LINE_BYTES
+    assert entry["is_entry_truncated"] is True
+    assert logger.name.endswith(entry["logger"])
 
 
 def test_a_lone_surrogate_is_replaced(
@@ -473,6 +548,31 @@ def test_uvicorn_records_are_written_once_as_json(
             "logger": "uvicorn.access",
         },
     ]
+
+
+def test_a_handler_on_the_uvicorn_error_logger_is_replaced(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Test: A log configuration that gives `uvicorn.error` its own handler.
+    # Situation: Uvicorn's logging configuration is applied with one change:
+    #   `uvicorn.error` has the stderr text handler and does not propagate.
+    #   `configure_logging("json")` then runs, and one record is logged on
+    #   `uvicorn.error`.
+    # Expectation: stdout holds exactly one line, the JSON entry of the
+    #   record. stderr is empty.
+    log_config = copy.deepcopy(LOGGING_CONFIG)
+    log_config["loggers"]["uvicorn.error"] = {
+        "handlers": ["default"],
+        "level": "INFO",
+        "propagate": False,
+    }
+    logging.config.dictConfig(log_config)
+    configure_logging("json")
+
+    logging.getLogger("uvicorn.error").info("Started server process [%d]", 7)
+
+    (line,) = _read_stdout_lines(capsys)
+    assert json.loads(line)["logger"] == "uvicorn.error"
 
 
 def test_an_access_log_that_uvicorn_turned_off_stays_off(
@@ -607,3 +707,88 @@ def test_the_text_format_keeps_the_handlers_of_the_uvicorn_loggers() -> None:
     assert all(handlers_before)
     assert [logger.handlers for logger in uvicorn_loggers] == handlers_before
     assert not any(logger.propagate for logger in uvicorn_loggers)
+
+
+def test_the_stdout_line_handler_without_a_formatter_writes_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: `StdoutLineHandler` without a formatter writes only the message.
+    # Situation: The handler is created, `sys.stdout` is then replaced, and
+    #   a record with a formatted message is emitted.
+    # Expectation: The new stream holds the formatted message followed by a
+    #   newline, with no timestamp or level prefix.
+    handler = StdoutLineHandler()
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    handler.emit(logging.makeLogRecord({"msg": '{"turn": %d}', "args": (1,)}))
+
+    assert stdout.getvalue() == '{"turn": 1}\n'
+
+
+def test_the_stdout_line_handler_writes_the_formatted_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: `StdoutLineHandler` with a formatter.
+    # Situation: The handler has a formatter that puts the level name before
+    #   the message, and a record at `WARNING` is emitted.
+    # Expectation: stdout holds the formatted line followed by a newline.
+    handler = StdoutLineHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    handler.emit(
+        logging.makeLogRecord({"msg": "summary", "levelname": "WARNING"})
+    )
+
+    assert stdout.getvalue() == "WARNING summary\n"
+
+
+def test_the_stdout_line_handler_does_not_raise_when_writing_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: A write failure in `StdoutLineHandler` does not reach the
+    #   caller.
+    # Situation: Writing to stdout raises, as it does when the stream has
+    #   been closed.
+    # Expectation: `emit` returns normally and passes the record to
+    #   `handleError`, as `logging.StreamHandler` does.
+    def raise_on_write(line: str) -> None:
+        raise ValueError("I/O operation on closed file.")
+
+    handled: list[logging.LogRecord] = []
+    handler = StdoutLineHandler()
+    monkeypatch.setattr(logging_setup, "write_stdout_line", raise_on_write)
+    monkeypatch.setattr(handler, "handleError", handled.append)
+    record = logging.makeLogRecord({"msg": "summary"})
+
+    handler.emit(record)
+
+    assert handled == [record]
+
+
+def test_importing_the_module_does_not_load_the_telemetry_dependencies() -> (
+    None
+):
+    # Test: The modules that importing `logging_setup` loads.
+    # Situation: A subprocess imports `narratives_agent.logging_setup` and
+    #   prints which of the telemetry module, FastAPI, and OpenTelemetry are
+    #   loaded.
+    # Expectation: None of them is loaded.
+    script = (
+        "import sys, narratives_agent.logging_setup\n"
+        f"loaded = [name for name in {_TELEMETRY_MODULES!r}"
+        " if name in sys.modules]\n"
+        "print(loaded)"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=_IMPORT_TIMEOUT_SECONDS,
+        check=True,
+    )
+
+    assert result.stdout.strip() == "[]"

@@ -132,7 +132,10 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
       that is JSON by nature, such as MCP tool arguments and results, and
       `json_safe`, which converts typed values back into a `JsonValue`.
     - `logging_setup.py`: `configure_logging`, which writes application and
-      Uvicorn logs as Cloud Logging JSON entries or as text (`LOG_FORMAT`).
+      Uvicorn logs as Cloud Logging JSON entries or as text (`LOG_FORMAT`),
+      and the stdout line handler and line size limit that `telemetry.py`
+      and `workflows/usage_record.py` use. Of the agent's modules, it imports
+      only `settings.py`.
     - `model_armor.py`: optional Google Cloud Model Armor prompt screening
       (`MODEL_ARMOR_TEMPLATE`) invoked before the `classify` Gemini call.
     - `secret_manager.py`: reads secrets from Google Cloud Secret Manager,

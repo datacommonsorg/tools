@@ -24,9 +24,7 @@ Verifies these behaviors in `telemetry`:
    span. The span counts the tool calls of the model and of the server
    together and names each tool once. The span does not have the turn ID,
    and `finish` does not write a structured line.
-6. The stdout span exporter and the line handler write to the current
-   `sys.stdout`. The handler writes the bare message unless it has a
-   formatter, and it does not raise when writing fails.
+6. The stdout span exporter writes to the current `sys.stdout`.
 7. `flush_telemetry` writes spans still waiting in the batch processor, and
    does nothing before `configure_telemetry` has run.
 8. `configure_telemetry` installs the provider, handler, and instrumentors
@@ -77,6 +75,10 @@ from opentelemetry.util.genai.utils import get_content_capturing_mode
 
 from narratives_agent import telemetry
 from narratives_agent.config_model import GeminiRole
+from narratives_agent.logging_setup import (
+    MAX_RECORD_LINE_BYTES,
+    StdoutLineHandler,
+)
 
 _USER_QUERY = "What is the population of Secretville in 2021?"
 _SYSTEM_PROMPT = "You are the confidential narratives system prompt."
@@ -590,65 +592,6 @@ def test_span_exporter_writes_to_the_current_stdout(
     assert stdout.getvalue() == telemetry.format_span(span)
 
 
-def test_turn_summary_handler_writes_the_bare_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: `StdoutLineHandler` without a formatter writes only the message.
-    # Situation: The handler is created, `sys.stdout` is then replaced, and
-    #   a record with a formatted message is emitted.
-    # Expectation: The new stream holds the formatted message followed by a
-    #   newline, with no timestamp or level prefix.
-    handler = telemetry.StdoutLineHandler()
-    stdout = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", stdout)
-
-    handler.emit(logging.makeLogRecord({"msg": '{"turn": %d}', "args": (1,)}))
-
-    assert stdout.getvalue() == '{"turn": 1}\n'
-
-
-def test_stdout_line_handler_writes_the_formatted_record(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: `StdoutLineHandler` with a formatter.
-    # Situation: The handler has a formatter that puts the level name before
-    #   the message, and a record at `WARNING` is emitted.
-    # Expectation: stdout holds the formatted line followed by a newline.
-    handler = telemetry.StdoutLineHandler()
-    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-    stdout = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", stdout)
-
-    handler.emit(
-        logging.makeLogRecord({"msg": "summary", "levelname": "WARNING"})
-    )
-
-    assert stdout.getvalue() == "WARNING summary\n"
-
-
-def test_turn_summary_handler_does_not_raise_when_writing_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Test: A write failure in `StdoutLineHandler` does not reach the
-    #   caller.
-    # Situation: Writing to stdout raises, as it does when the stream has
-    #   been closed.
-    # Expectation: `emit` returns normally and passes the record to
-    #   `handleError`, as `logging.StreamHandler` does.
-    def raise_on_write(line: str) -> None:
-        raise ValueError("I/O operation on closed file.")
-
-    handled: list[logging.LogRecord] = []
-    handler = telemetry.StdoutLineHandler()
-    monkeypatch.setattr(telemetry, "_write_stdout_line", raise_on_write)
-    monkeypatch.setattr(handler, "handleError", handled.append)
-    record = logging.makeLogRecord({"msg": "summary"})
-
-    handler.emit(record)
-
-    assert handled == [record]
-
-
 def test_flush_telemetry_does_nothing_before_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -731,7 +674,7 @@ def test_configure_telemetry_installs_once(
         assert genai_calls == [None]
         assert len(telemetry._turn_logger.handlers) == len(handlers_before) + 1
         assert isinstance(
-            telemetry._turn_logger.handlers[-1], telemetry.StdoutLineHandler
+            telemetry._turn_logger.handlers[-1], StdoutLineHandler
         )
         assert telemetry._turn_logger.level == logging.INFO
     finally:
@@ -1077,7 +1020,7 @@ def test_write_structured_record_reaches_stdout_as_one_line(
     #   without a timestamp or a level in front of it.
     logger = telemetry._turn_logger
     level_before = logger.level
-    monkeypatch.setattr(logger, "handlers", [telemetry.StdoutLineHandler()])
+    monkeypatch.setattr(logger, "handlers", [StdoutLineHandler()])
     stdout = io.StringIO()
     monkeypatch.setattr(sys, "stdout", stdout)
     record = _make_sample_record(
@@ -1103,7 +1046,7 @@ def test_write_structured_record_warns_when_a_line_exceeds_the_size_limit(
     #   one warning naming the event, the byte length, and the limit without
     #   logging the record's payload.
     small = _make_sample_record(_SampleItem(name="small", ratio=1.0))
-    oversized_value = "x" * telemetry.MAX_RECORD_LINE_BYTES
+    oversized_value = "x" * MAX_RECORD_LINE_BYTES
     large = _make_sample_record(_SampleItem(name=oversized_value, ratio=1.0))
 
     with caplog.at_level(logging.WARNING, logger=telemetry.__name__):
@@ -1115,5 +1058,5 @@ def test_write_structured_record_warns_when_a_line_exceeds_the_size_limit(
     (warning,) = caplog.records
     assert warning.levelname == "WARNING"
     assert "sample" in warning.getMessage()
-    assert str(telemetry.MAX_RECORD_LINE_BYTES) in warning.getMessage()
+    assert str(MAX_RECORD_LINE_BYTES) in warning.getMessage()
     assert oversized_value not in warning.getMessage()

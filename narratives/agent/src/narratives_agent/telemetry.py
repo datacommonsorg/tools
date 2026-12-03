@@ -33,7 +33,8 @@ leak it regardless of its own configuration. The second stream consists of
 structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
 and `daily_token_budget` records, each a frozen dataclass extending
 `StructuredRecord` and serialized by `serialize_record_json`. A third stream,
-the application log entries, is written by `logging_setup.py`.
+the application log entries, is written by `logging_setup.py`, which also
+holds the stdout line handler and the line size limit that this module uses.
 
 Content capture on the google-genai instrumentation is also switched off at
 its source by `configure_telemetry`, so message text is never collected in
@@ -44,7 +45,6 @@ import json
 import logging
 import os
 import re
-import sys
 import time
 import uuid
 from collections import Counter
@@ -81,6 +81,11 @@ from narratives_agent.analytics.metrics import ScriptName
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini.schemas import QueryPattern
 from narratives_agent.json_value import json_safe
+from narratives_agent.logging_setup import (
+    MAX_RECORD_LINE_BYTES,
+    StdoutLineHandler,
+    write_stdout_line,
+)
 
 SERVICE_NAME = "narratives-agent"
 
@@ -120,11 +125,6 @@ TOOL_NAMES: frozenset[ToolName] = frozenset(get_args(ToolName.__value__))
 # `ToolActor` says who made a tool call. The value is `model` when the model
 # asked for the call, and `server` when the server made the call on its own.
 type ToolActor = Literal["model", "server"]
-
-# `MAX_RECORD_LINE_BYTES` is the size that one structured line must stay
-# under. Container runtimes split a stdout line at 16 KiB, and Cloud Logging
-# cannot parse a split line as one JSON entry.
-MAX_RECORD_LINE_BYTES = 14 * 1024
 
 # Vertex AI traffic tier codes (such as `ON_DEMAND` or
 # `PROVISIONED_THROUGHPUT`) are uppercase ASCII enum tokens bounded in length
@@ -314,21 +314,6 @@ def format_span(span: ReadableSpan) -> str:
     return json.dumps(record, default=str) + "\n"
 
 
-def _write_stdout_line(line: str) -> None:
-    """Writes `line` to the current `sys.stdout`.
-
-    `sys.stdout` is looked up on every write rather than bound once, because
-    the span exporter runs on a background thread for the life of the
-    process and the stream it was handed may since have been replaced (as a
-    test runner does) or closed.
-
-    Args:
-        line: The text line to write and flush to stdout.
-    """
-    sys.stdout.write(line)
-    sys.stdout.flush()
-
-
 class _StdoutSpanExporter(SpanExporter):
     """Exports spans to stdout as content-free JSON lines."""
 
@@ -342,25 +327,8 @@ class _StdoutSpanExporter(SpanExporter):
             `SpanExportResult.SUCCESS` after writing every span.
         """
         for span in spans:
-            _write_stdout_line(format_span(span))
+            write_stdout_line(format_span(span))
         return SpanExportResult.SUCCESS
-
-
-class StdoutLineHandler(logging.Handler):
-    """Writes each formatted log record as one stdout line."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        """Writes the formatted record followed by a newline.
-
-        Args:
-            record: The log record to write.
-        """
-        try:
-            _write_stdout_line(self.format(record) + "\n")
-        # A logging handler must not propagate exceptions to the caller; this
-        # mirrors `logging.StreamHandler.emit`.
-        except Exception:
-            self.handleError(record)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -832,7 +800,6 @@ class TurnTelemetry:
 
 
 __all__ = [
-    "MAX_RECORD_LINE_BYTES",
     "MAX_TRAFFIC_TYPE_CHARS",
     "NESTED_PHASES",
     "SERVICE_NAME",
@@ -840,7 +807,6 @@ __all__ = [
     "TURN_PHASES",
     "ErrorType",
     "Severity",
-    "StdoutLineHandler",
     "StructuredRecord",
     "TerminalState",
     "TitleOutcome",

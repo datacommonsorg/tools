@@ -18,7 +18,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from narratives_agent import telemetry
+from narratives_agent import logging_setup, telemetry
 from narratives_agent.gcp_auth import reset_adc_credentials, reset_dc_api_key
 from narratives_agent.model_armor import reset_model_armor_client
 from narratives_agent.secret_manager import reset_secret_manager_client
@@ -46,6 +46,26 @@ from narratives_agent.workflows.transcript import reset_signing_key
 # The loggers that `configure_logging` and Uvicorn's logging configuration
 # change. The empty name is the root logger.
 _CONFIGURED_LOGGER_NAMES = ("", "uvicorn", "uvicorn.error", "uvicorn.access")
+
+# The level of the root logger when pytest loads this file, which is before
+# it imports a test module.
+_ROOT_LEVEL_BEFORE_COLLECTION = logging.getLogger().level
+
+
+@pytest.fixture(scope="session", autouse=True)
+def remove_import_time_logging() -> None:
+    """Removes the logging configuration that collecting the tests installs.
+
+    Importing `server/app.py` configures logging, so collecting a test module
+    that imports it leaves a stdout handler on the root logger at level
+    `INFO`. Without this fixture, what a test writes to stdout would depend
+    on which modules the session collected.
+    """
+    root = logging.getLogger()
+    for handler in root.handlers[:]:
+        if handler.name == logging_setup.__name__:
+            root.removeHandler(handler)
+    root.setLevel(_ROOT_LEVEL_BEFORE_COLLECTION)
 
 
 @pytest.fixture(autouse=True)

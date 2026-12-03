@@ -28,11 +28,14 @@ Verifies that:
    response, carries the security headers, with or without `BASE_PATH`, and
    the chat response still streams each frame as the turn emits it.
 7. Importing the module configures logging before `create_app` logs, so a
-   record that is logged at import is a JSON entry on stdout.
+   record that is logged at import is a JSON entry on stdout. The handler
+   that the import installs is removed before the tests run.
 """
 
 import asyncio
 import json
+import logging
+import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -557,19 +560,26 @@ def test_a_record_logged_at_import_is_a_json_entry_on_stdout(
     # Test: The format and the stream of a record logged while the module
     #   is imported.
     # Situation: A subprocess imports `narratives_agent.server.app` with an
-    #   environment that holds only `K_SERVICE` and the agent and static
-    #   roots. `ALLOWED_ORIGIN` is unset, so `create_app` logs an error
-    #   before any lifespan runs.
+    #   environment that holds only `K_SERVICE`, the agent and static roots,
+    #   and the caller's `PYTHONPATH` when it has one. `ALLOWED_ORIGIN` is
+    #   unset, so `create_app` logs an error before any lifespan runs.
     # Expectation: The import succeeds. stdout holds one JSON entry, with
     #   severity `ERROR`, the module's logger name, and the message about
     #   `ALLOWED_ORIGIN`. stderr is empty.
+    # The environment is explicit so that the result does not depend on the
+    # caller's shell: an exported `ALLOWED_ORIGIN` suppresses the error, and
+    # `PYTHONWARNINGS` writes warnings to stderr. `PYTHONPATH` is forwarded
+    # because the interpreter may need it to find the package.
+    env = {
+        "K_SERVICE": "narratives-app",
+        "AGENT_ROOT": str(static_root.parent),
+        "STATIC_ROOT": str(static_root),
+    }
+    if python_path := os.environ.get("PYTHONPATH"):
+        env["PYTHONPATH"] = python_path
     result = subprocess.run(
         [sys.executable, "-c", "import narratives_agent.server.app"],
-        env={
-            "K_SERVICE": "narratives-app",
-            "AGENT_ROOT": str(static_root.parent),
-            "STATIC_ROOT": str(static_root),
-        },
+        env=env,
         capture_output=True,
         text=True,
         timeout=_IMPORT_TIMEOUT_SECONDS,
@@ -583,3 +593,18 @@ def test_a_record_logged_at_import_is_a_json_entry_on_stdout(
     assert entry["severity"] == "ERROR"
     assert entry["logger"] == server_app.__name__
     assert entry["message"].startswith("ALLOWED_ORIGIN is unset")
+
+
+def test_the_import_time_handler_does_not_stay_for_other_tests(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Test: The root logger of a test, after this file imported the
+    #   application.
+    # Situation: Collecting this file imports `narratives_agent.server.app`,
+    #   which configures `json` logging. A test then logs a warning without
+    #   configuring logging itself.
+    # Expectation: stdout is empty, because the session fixture removed the
+    #   handler that the import installed.
+    logging.getLogger(__name__).warning("not written to stdout")
+
+    assert capsys.readouterr().out == ""
