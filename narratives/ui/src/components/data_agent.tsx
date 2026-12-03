@@ -46,9 +46,9 @@ import { useChatSession } from '@/src/hooks/chat_session_context';
 import { useDebugMode } from '@/src/hooks/use_debug_mode';
 import {
   assignCitationNumbers,
-  CHAT_DISABLED_REASON,
   type ChatTurn,
   hasAnswer,
+  isUnavailableMessageError,
 } from '@/src/hooks/use_sse_chat';
 import {
   easeOutCubic,
@@ -327,10 +327,10 @@ export function TurnView({
     .join(' ');
   const retry =
     onAsk && turn.isRetryable ? () => onAsk(turn.userMessage) : undefined;
-  // Only the operator-configured message is parsed: other errors can echo
-  // the user's question, which must not render as links.
+  // Only operator-configured unavailable messages are parsed: other errors
+  // can echo the user's question, which must not render as links.
   const errorMessage =
-    turn.terminalReason === CHAT_DISABLED_REASON && turn.error ? (
+    turn.error && isUnavailableMessageError(turn) ? (
       <MessageText message={turn.error} />
     ) : (
       turn.error
