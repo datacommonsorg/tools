@@ -96,7 +96,12 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["narratives_agent", "check_state_owner", "validate_theme"]
+known-first-party = [
+    "narratives_agent",
+    "check_state_owner",
+    "smoke_probe",
+    "validate_theme",
+]
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -108,8 +113,8 @@ docstring-code-format = true
 [tool.mypy]
 python_version = "3.14"
 strict = true
-files = ["src", "../deploy"]
-mypy_path = "src:../deploy"
+files = ["src", "../deploy", "../scripts"]
+mypy_path = "src:../deploy:../scripts"
 explicit_package_bases = true
 
 # ── Tests ────────────────────────────────────────────────────────────────────

@@ -144,9 +144,10 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
   time.
 - `schemas/` — JSON Schemas and example configuration files.
 - `Dockerfile` — multi-stage container build (React UI builder + Python
-  runtime).
+  dependency builder + Alpine Python runtime).
 - `scripts/` — local non-container staging of `ui/dist/` into `agent/static/`
-  and `defaults/` into `agent/defaults/` (`stage_static.mjs`).
+  and `defaults/` into `agent/defaults/` (`stage_static.mjs`), and the
+  in-container runtime smoke test (`smoke_container.sh` + `smoke_probe.py`).
 - `.env.local.example` — template for local `.env.local` development settings.
 - `deploy/`, `cloudbuild/` — Terraform modules, `deploy.sh` and its modes
   (`deploy/modes/`), `deploy/smoke.sh`, and Cloud Build pipelines.
@@ -173,8 +174,8 @@ Run from the root of the `/narratives` directory:
   deployment (`lint:ui`, `lint:agent`, `lint:deploy`).
 - `pnpm lint:ui` — run TypeScript type-checking (`tsc --noEmit`) and Biome
   lint/format checks (`biome check`).
-- `pnpm lint:agent` — run Ruff format/lint checks (`agent/` and `deploy/*.py`)
-  and `mypy` strict type-checking.
+- `pnpm lint:agent` — run Ruff format/lint checks (`agent/`, `deploy/*.py`, and
+  `scripts/*.py`) and `mypy` strict type-checking.
 - `pnpm lint:deploy` — run Terraform (`fmt -check` and `validate`), ShellCheck,
   and Hadolint checks.
 - `pnpm fix` — auto-fix formatting and lint issues across UI (`biome check
@@ -200,8 +201,8 @@ Agent, from `narratives/agent/` (requires **Python 3.14** and **uv**):
 - `uv sync` — create `.venv` and install dependencies from `uv.lock`.
 - `uv run narratives-agent-dev` — start the development server on port 5001.
 - `uv run pytest` — run the Python unit test suite.
-- `uv run ruff format . ../deploy` — format Python files.
-- `uv run ruff check . ../deploy` — lint Python files.
+- `uv run ruff format . ../deploy ../scripts` — format Python files.
+- `uv run ruff check . ../deploy ../scripts` — lint Python files.
 - `uv run mypy` — run strict static type-checking.
 - `uv run python -m narratives_agent.analytics.golden.regenerate_golden`:
   rewrite the analytics golden fixture, `core_golden.json`, after a
@@ -286,7 +287,10 @@ To run individual layer checks locally (mirrors
    `ruff check`, and `mypy`).
 5. **Deployment checks**: `pnpm lint:deploy` (`terraform fmt -check`,
    `terraform validate`, `shellcheck`, and `hadolint`).
-6. **Schemas** (if `schemas/` or `defaults/` changed):
+6. **Container build and smoke test** (if `Dockerfile`, `agent/`, `ui/`, or
+   `scripts/smoke_*` changed):
+   `docker build -t agent-local . && bash scripts/smoke_container.sh agent-local`.
+7. **Schemas** (if `schemas/` or `defaults/` changed):
    validate each example and default config against its JSON Schema in
    `schemas/` with `ajv-cli`.
 
