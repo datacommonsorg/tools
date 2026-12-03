@@ -15,7 +15,9 @@
 """Builds the FastAPI application that serves the agent API and UI.
 
 Uvicorn serves the module-level `app`, as `narratives_agent.server.app:app`,
-both in the container and in local development.
+both in the container and in local development. Importing this module
+configures logging before it builds `app`, because Uvicorn applies its own
+logging configuration before the import and `create_app` logs.
 """
 
 import logging
@@ -29,6 +31,7 @@ from fastapi.responses import RedirectResponse
 from narratives_agent import model_armor, telemetry
 from narratives_agent.config import bootstrap_config_from_url
 from narratives_agent.gcp_auth import init_dc_api_key
+from narratives_agent.logging_setup import configure_logging
 from narratives_agent.mcp import client as mcp_client
 from narratives_agent.server.routes import chat, spa, system
 from narratives_agent.server.security_headers import SecurityHeadersMiddleware
@@ -174,4 +177,5 @@ def create_app() -> FastAPI:
     return app
 
 
+configure_logging(get_settings().log_format)
 app = create_app()

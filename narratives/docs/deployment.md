@@ -648,8 +648,8 @@ as 1-minute slots age out of the rolling 24-hour window.
   state re-arms once its emitting 1-minute slot expires; restarts and rollouts
   reset cooldown timers to zero), suitable for Cloud Logging alerts (see
   [The `daily_token_budget` record](#the-daily_token_budget-record)).
-- **Startup logging:** At startup, the server writes one plain-text application
-  `INFO` log line stating the active per-instance daily limit (or noting that
+- **Startup logging:** At startup, the server writes one application `INFO`
+  log entry stating the active per-instance daily limit (or noting that
   token-budget enforcement is disabled). This is separate from the structured
   `daily_token_budget` JSON records above.
 
@@ -885,7 +885,7 @@ it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured, each instance writes
 window, described in
 [Daily Gemini token budget](#daily-gemini-token-budget-optional)).
 
-The entries do not contain text from the conversation. The server never logs
+Structured records and spans do not hold conversation text. They never hold
 the user's query, the answer, the model's thoughts, tool arguments, tool
 results, chart titles, or the display names of variables, places, or sources.
 Every string in an entry is a code that the server defines, an identifier that
@@ -903,6 +903,30 @@ and names the shortened lists in `truncated_lists` (see the note on
 2 KiB at most, so the limit holds for every turn. If a structured record of
 another kind is longer than 14 KiB, the server writes it anyway and logs a
 warning with the name of the record and the size of the line.
+
+#### Application log entries
+
+The server writes each application log record, and each record of Uvicorn's
+error and access logs, to stdout as one JSON entry with these keys:
+
+| Key | Present | Value |
+| :--- | :--- | :--- |
+| `severity` | Always | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
+| `message` | Always | The formatted log message |
+| `logger` | Always | Name of the logger, such as `narratives_agent.config` |
+| `stack_trace` | With an exception | The traceback, ending with the exception |
+| `is_entry_truncated` | Only when `true` | The server shortened the entry |
+
+An entry longer than 14 KiB loses the start of its `stack_trace` and then the
+end of its `message`, and it has `is_entry_truncated`. That key is separate
+from `is_truncated` in a `chat_turn` record, which says that the search for
+data stopped at a limit. Unlike a structured record, an entry can hold
+request data: an access log `message` holds the client address and the
+request path with its query string, and a `stack_trace` holds exception
+messages. With `LOG_FORMAT=text` instead of the default `json`, the server
+writes these records as plain text, mostly to stderr, and Cloud Logging does
+not read a level from them. Structured records and spans are JSON on stdout
+either way.
 
 #### The `chat_turn` record
 

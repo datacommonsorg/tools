@@ -48,9 +48,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
   - `pyproject.toml`, `uv.lock` — dependencies and tool configuration (`ruff`,
     `mypy`, `pytest`).
   - `src/narratives_agent/` — installable Python package (`config.py`,
-    `config_model.py`, `gcp_auth.py`, `json_value.py`, `model_armor.py`,
-    `secret_manager.py`, `telemetry.py`, `token_budget.py`, `server/`,
-    `workflows/`, `mcp/`, `gemini/`, `analytics/`).
+    `config_model.py`, `gcp_auth.py`, `json_value.py`, `logging_setup.py`,
+    `model_armor.py`, `secret_manager.py`, `telemetry.py`, `token_budget.py`,
+    `server/`, `workflows/`, `mcp/`, `gemini/`, `analytics/`).
     - `server/app.py` — the FastAPI application
       (`uvicorn narratives_agent.server.app:app` in production).
     - `server/security_headers.py`: the ASGI middleware that adds the HTTP
@@ -131,6 +131,11 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
     - `json_value.py`: the `JsonValue` and `JsonObject` aliases for data
       that is JSON by nature, such as MCP tool arguments and results, and
       `json_safe`, which converts typed values back into a `JsonValue`.
+    - `logging_setup.py`: `configure_logging`, which writes application and
+      Uvicorn logs as Cloud Logging JSON entries or as text (`LOG_FORMAT`),
+      and the stdout line handler and line size limit that `telemetry.py`
+      and `workflows/usage_record.py` use. Of the agent's modules, it imports
+      only `settings.py`.
     - `model_armor.py`: optional Google Cloud Model Armor prompt screening
       (`MODEL_ARMOR_TEMPLATE`) invoked before the `classify` Gemini call.
     - `secret_manager.py`: reads secrets from Google Cloud Secret Manager,
