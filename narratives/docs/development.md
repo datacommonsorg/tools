@@ -98,7 +98,9 @@ against an already-deployed Cloud Run backend.
 
    `pnpm dev:agent` loads `.env.local`, composes `agent/config.json` from
    `defaults/` + `config/`, and starts Uvicorn with auto-reload. Set
-   `AGENT_PORT` to override port `5001`.
+   `AGENT_PORT` to override port `5001`. The agent writes plain-text logs.
+   Run `LOG_FORMAT=json pnpm dev:agent` to write the JSON log entries of a
+   deployment instead.
 
    To preview the unavailable view, start the agent with chat disabled
    (`ENABLE_CHAT=false pnpm dev:agent`, optionally with `UNAVAILABLE_TITLE`
@@ -308,6 +310,7 @@ narratives/
 │       ├── config.py          Config, prompt rendering, and Secret Manager
 │       ├── config_model.py    Typed AgentConfig dataclasses and their parser
 │       ├── gcp_auth.py        Host-based authentication helpers
+│       ├── logging_setup.py   Log line format and Cloud Logging severity
 │       ├── settings.py        Environment variable settings
 │       ├── telemetry.py       OpenTelemetry and structured logging
 │       ├── server/            FastAPI app and routes (spa, chat, system)

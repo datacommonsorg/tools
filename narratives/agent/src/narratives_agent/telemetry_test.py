@@ -25,7 +25,8 @@ Verifies these behaviors in `telemetry`:
    together and names each tool once. The span does not have the turn ID,
    and `finish` does not write a structured line.
 6. The stdout span exporter and the line handler write to the current
-   `sys.stdout`, and the handler does not raise when writing fails.
+   `sys.stdout`. The handler writes the bare message unless it has a
+   formatter, and it does not raise when writing fails.
 7. `flush_telemetry` writes spans still waiting in the batch processor, and
    does nothing before `configure_telemetry` has run.
 8. `configure_telemetry` installs the provider, handler, and instrumentors
@@ -592,12 +593,12 @@ def test_span_exporter_writes_to_the_current_stdout(
 def test_turn_summary_handler_writes_the_bare_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Test: `_StdoutLineHandler` writes only the log message.
+    # Test: `StdoutLineHandler` without a formatter writes only the message.
     # Situation: The handler is created, `sys.stdout` is then replaced, and
     #   a record with a formatted message is emitted.
     # Expectation: The new stream holds the formatted message followed by a
     #   newline, with no timestamp or level prefix.
-    handler = telemetry._StdoutLineHandler()
+    handler = telemetry.StdoutLineHandler()
     stdout = io.StringIO()
     monkeypatch.setattr(sys, "stdout", stdout)
 
@@ -606,10 +607,29 @@ def test_turn_summary_handler_writes_the_bare_message(
     assert stdout.getvalue() == '{"turn": 1}\n'
 
 
+def test_stdout_line_handler_writes_the_formatted_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: `StdoutLineHandler` with a formatter.
+    # Situation: The handler has a formatter that puts the level name before
+    #   the message, and a record at `WARNING` is emitted.
+    # Expectation: stdout holds the formatted line followed by a newline.
+    handler = telemetry.StdoutLineHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    stdout = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    handler.emit(
+        logging.makeLogRecord({"msg": "summary", "levelname": "WARNING"})
+    )
+
+    assert stdout.getvalue() == "WARNING summary\n"
+
+
 def test_turn_summary_handler_does_not_raise_when_writing_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Test: A write failure in `_StdoutLineHandler` does not reach the
+    # Test: A write failure in `StdoutLineHandler` does not reach the
     #   caller.
     # Situation: Writing to stdout raises, as it does when the stream has
     #   been closed.
@@ -619,7 +639,7 @@ def test_turn_summary_handler_does_not_raise_when_writing_fails(
         raise ValueError("I/O operation on closed file.")
 
     handled: list[logging.LogRecord] = []
-    handler = telemetry._StdoutLineHandler()
+    handler = telemetry.StdoutLineHandler()
     monkeypatch.setattr(telemetry, "_write_stdout_line", raise_on_write)
     monkeypatch.setattr(handler, "handleError", handled.append)
     record = logging.makeLogRecord({"msg": "summary"})
@@ -676,7 +696,7 @@ def test_configure_telemetry_installs_once(
     #   without mutating process-wide OpenTelemetry state, and
     #   `configure_telemetry` is called twice.
     # Expectation: GenAI content capture is disabled, one `TracerProvider`
-    #   is created and stored in `_configured`, `_StdoutLineHandler` is
+    #   is created and stored in `_configured`, `StdoutLineHandler` is
     #   attached once at `INFO`, and the `httpx` and `google-genai`
     #   instrumentors are each called once.
     providers: list[TracerProvider] = []
@@ -711,7 +731,7 @@ def test_configure_telemetry_installs_once(
         assert genai_calls == [None]
         assert len(telemetry._turn_logger.handlers) == len(handlers_before) + 1
         assert isinstance(
-            telemetry._turn_logger.handlers[-1], telemetry._StdoutLineHandler
+            telemetry._turn_logger.handlers[-1], telemetry.StdoutLineHandler
         )
         assert telemetry._turn_logger.level == logging.INFO
     finally:
@@ -1057,7 +1077,7 @@ def test_write_structured_record_reaches_stdout_as_one_line(
     #   without a timestamp or a level in front of it.
     logger = telemetry._turn_logger
     level_before = logger.level
-    monkeypatch.setattr(logger, "handlers", [telemetry._StdoutLineHandler()])
+    monkeypatch.setattr(logger, "handlers", [telemetry.StdoutLineHandler()])
     stdout = io.StringIO()
     monkeypatch.setattr(sys, "stdout", stdout)
     record = _make_sample_record(

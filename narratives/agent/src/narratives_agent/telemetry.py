@@ -32,7 +32,8 @@ instrumentation that records a URL, a client address, or message text cannot
 leak it regardless of its own configuration. The second stream consists of
 structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
 and `daily_token_budget` records, each a frozen dataclass extending
-`StructuredRecord` and serialized by `serialize_record_json`.
+`StructuredRecord` and serialized by `serialize_record_json`. A third stream,
+the application log entries, is written by `logging_setup.py`.
 
 Content capture on the google-genai instrumentation is also switched off at
 its source by `configure_telemetry`, so message text is never collected in
@@ -345,17 +346,17 @@ class _StdoutSpanExporter(SpanExporter):
         return SpanExportResult.SUCCESS
 
 
-class _StdoutLineHandler(logging.Handler):
-    """Writes each log record's bare message as one stdout line."""
+class StdoutLineHandler(logging.Handler):
+    """Writes each formatted log record as one stdout line."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        """Writes the record's message followed by a newline.
+        """Writes the formatted record followed by a newline.
 
         Args:
             record: The log record to write.
         """
         try:
-            _write_stdout_line(record.getMessage() + "\n")
+            _write_stdout_line(self.format(record) + "\n")
         # A logging handler must not propagate exceptions to the caller; this
         # mirrors `logging.StreamHandler.emit`.
         except Exception:
@@ -456,7 +457,7 @@ def configure_telemetry() -> None:
         return
     _disable_genai_content_capture()
 
-    _turn_logger.addHandler(_StdoutLineHandler())
+    _turn_logger.addHandler(StdoutLineHandler())
     _turn_logger.setLevel(logging.INFO)
 
     provider = TracerProvider(
@@ -839,6 +840,7 @@ __all__ = [
     "TURN_PHASES",
     "ErrorType",
     "Severity",
+    "StdoutLineHandler",
     "StructuredRecord",
     "TerminalState",
     "TitleOutcome",

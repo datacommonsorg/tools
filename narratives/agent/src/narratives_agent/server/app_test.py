@@ -27,10 +27,14 @@ Verifies that:
 6. Every response, including a 404, a CORS preflight, and the streamed chat
    response, carries the security headers, with or without `BASE_PATH`, and
    the chat response still streams each frame as the turn emits it.
+7. Importing the module configures logging before `create_app` logs, so a
+   record that is logged at import is a JSON entry on stdout.
 """
 
 import asyncio
 import json
+import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -58,6 +62,10 @@ _ORIGIN = "https://narratives.example.com"
 # the client, so that a buffered response fails the test instead of hanging
 # it.
 _STREAM_TIMEOUT_SECONDS = 1
+
+# The subprocess that imports the application is stopped after this long, so
+# that an import that hangs fails the test.
+_IMPORT_TIMEOUT_SECONDS = 60
 
 
 @pytest.fixture(autouse=True)
@@ -541,3 +549,37 @@ def test_the_chat_stream_carries_the_headers_and_streams_each_frame(
     stream = b"".join(message.get("body", b"") for message in sent[1:])
     assert b"event: status" in stream
     assert b"event: terminal" in stream
+
+
+def test_a_record_logged_at_import_is_a_json_entry_on_stdout(
+    static_root: Path,
+) -> None:
+    # Test: The format and the stream of a record logged while the module
+    #   is imported.
+    # Situation: A subprocess imports `narratives_agent.server.app` with an
+    #   environment that holds only `K_SERVICE` and the agent and static
+    #   roots. `ALLOWED_ORIGIN` is unset, so `create_app` logs an error
+    #   before any lifespan runs.
+    # Expectation: The import succeeds. stdout holds one JSON entry, with
+    #   severity `ERROR`, the module's logger name, and the message about
+    #   `ALLOWED_ORIGIN`. stderr is empty.
+    result = subprocess.run(
+        [sys.executable, "-c", "import narratives_agent.server.app"],
+        env={
+            "K_SERVICE": "narratives-app",
+            "AGENT_ROOT": str(static_root.parent),
+            "STATIC_ROOT": str(static_root),
+        },
+        capture_output=True,
+        text=True,
+        timeout=_IMPORT_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    (line,) = result.stdout.splitlines()
+    entry = json.loads(line)
+    assert entry["severity"] == "ERROR"
+    assert entry["logger"] == server_app.__name__
+    assert entry["message"].startswith("ALLOWED_ORIGIN is unset")
