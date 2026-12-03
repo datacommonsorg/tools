@@ -86,6 +86,7 @@ metrics across environments.
 | `terraform/environments/` | Per-environment backend config and tfvars |
 | `ingestion/` | Function source; zipped and deployed as-is |
 | `sql/` | View definitions, templated by Terraform |
+| `smt/` | Pub/Sub transform that scrubs build events (applied out of band) |
 | `tools/backfill.py` | One-off backfill of `raw_metrics` |
 
 ## Security posture
@@ -94,7 +95,8 @@ metrics across environments.
   on `datcom-ci` and `roles/bigquery.dataEditor` on the `raw_metrics` table.
 * Ingress is internal-only. Cloud Scheduler in the same project is the only
   invoker (`roles/run.invoker` on the service for `health-scheduler-sa`).
-* The Pub/Sub service agent can write only the two raw event tables.
+* The Pub/Sub service agent can write only the two raw event tables, and
+  build events are scrubbed of `substitutions` and API keys at ingest.
 * The dataset ACL is project owners plus named owners. Raw tables have
   Terraform deletion protection.
 * Nothing in this directory is a secret, including
@@ -163,9 +165,9 @@ Known gaps and planned work; this list is the "more to come".
 * **Ingestion hygiene.** Make ingestion idempotent per `target_date` so
   retries and manual runs do not duplicate rows; make `backfill.py` take
   arguments.
-* **Event scrubbing.** Strip build `substitutions` at ingest with a Pub/Sub
-  single message transform (in test), then manage it in Terraform after a
-  provider upgrade.
+* **Event scrubbing.** A Pub/Sub single message transform (`smt/`) strips
+  build `substitutions` and API keys at ingest. It is applied with `gcloud`
+  today; manage it in Terraform after a provider upgrade.
 * **Repository follow-ups.** License headers on `ingestion/` and `sql/`,
   pinned Python dependencies, and uniform bucket-level access on the function
   source bucket.

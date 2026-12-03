@@ -8,9 +8,9 @@
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-# implied. See the License for the specific language governing
-# permissions and limitations under the License.
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 # 2. (Removed 2026-12-03, Security Sprint) Project-level log sink "datacommons-health-project-sink" and its
 #    project-wide bigquery.dataEditor grant: the sink never matched any logs and nothing consumed it.
@@ -45,6 +45,10 @@ resource "google_bigquery_table_iam_member" "pubsub_cloud_deploy_writer" {
 }
 
 # 4c. Native Subscriptions pulling system topics
+# NOTE: a message transform (../smt/cloud_builds_scrub.js) that strips build
+# `substitutions` is attached to this subscription out of band, because the
+# pinned provider (~> 5.0) has no message_transforms support. Terraform does
+# not manage or revert it. Move it here after a provider upgrade.
 resource "google_pubsub_subscription" "cloud_builds_bq_sub" {
   name  = "cloud-builds-bq-sub"
   topic = "projects/${var.hub_project_id}/topics/cloud-builds"
