@@ -137,8 +137,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
       caches results, and provides test resets.
     - `settings.py` — every environment variable the agent reads (`Settings`).
     - `token_budget.py`: optional in-memory per-instance daily Gemini token
-      budget (`DAILY_TOKEN_BUDGET_PER_INSTANCE`), resetting at UTC midnight and
-      emitting once-per-day warning/exhausted telemetry events.
+      budget (`DAILY_TOKEN_BUDGET_PER_INSTANCE`), backed by a monotonic rolling
+      24-hour ring buffer of 1-minute slots with per-window debounced
+      warning/exhausted telemetry events.
 - `defaults/` — baseline `theme.json`, `agent-config.json`, and `prompts/`.
 - `config/` — instance-specific overrides layered over `defaults/` at deploy
   time.
