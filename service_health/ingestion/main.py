@@ -12,19 +12,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import calendar
+import logging
 import os
+import sys
 import time
-from datetime import datetime, timedelta
 from collections import defaultdict
-from google.cloud import monitoring_v3
+from datetime import datetime, timedelta, timezone
+
+import flask
 from google.cloud import bigquery
+from google.cloud import monitoring_v3
+
+# Log to stdout at INFO with a dedicated handler so lines such as
+# "Streaming N rows" reach Cloud Logging regardless of the root logger level
+# set by the serving framework.
+logger = logging.getLogger("service_health.ingestion")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 
 # Environment Variables
 PROJECT_ID = os.environ.get("PROJECT_ID")
 BQ_DATASET = os.environ.get("BQ_DATASET", "oncall_health")
 BQ_TABLE = os.environ.get("BQ_TABLE", "raw_metrics")
 
-def fetch_and_write_metrics(request):
+def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
     """
     Cloud Function entry point for ingesting Data Commons metrics via Cloud Monitoring.
     Triggered daily by Cloud Scheduler.
@@ -36,8 +52,7 @@ def fetch_and_write_metrics(request):
     project_name = f"projects/{bq_client.project}"
     
     # Calculate the time window for strictly yesterday (00:00:00 to 00:00:00 UTC)
-    import calendar
-    today = datetime.utcnow().date()
+    today = datetime.now(timezone.utc).date()
     yesterday = today - timedelta(days=1)
     
     start_dt = datetime(yesterday.year, yesterday.month, yesterday.day, 0, 0, 0)
@@ -100,7 +115,7 @@ def fetch_and_write_metrics(request):
                 }
             )
         except Exception as e:
-            print(f"Skipping {source['counts']} due to error: {e}")
+            logger.warning("Skipping %s due to error: %s", source['counts'], e)
             count_results = []
         for result in count_results:
             raw_name = result.resource.labels.get(source['service_label'])
@@ -138,7 +153,7 @@ def fetch_and_write_metrics(request):
                 }
             )
         except Exception as e:
-            print(f"Skipping P50 {source['latency']} due to error: {e}")
+            logger.warning("Skipping P50 %s due to error: %s", source['latency'], e)
             p50_results = []
         for result in p50_results:
             raw_name = result.resource.labels.get(source['service_label'])
@@ -167,7 +182,7 @@ def fetch_and_write_metrics(request):
                 }
             )
         except Exception as e:
-            print(f"Skipping P95 {source['latency']} due to error: {e}")
+            logger.warning("Skipping P95 %s due to error: %s", source['latency'], e)
             p95_results = []
         for result in p95_results:
             raw_name = result.resource.labels.get(source['service_label'])
@@ -181,7 +196,7 @@ def fetch_and_write_metrics(request):
 
     # Format for BigQuery
     metrics_data = []
-    timestamp_now = datetime.utcnow().isoformat()
+    timestamp_now = datetime.now(timezone.utc).isoformat()
     target_date = yesterday.strftime('%Y-%m-%d')
     for service, agg in metrics_by_service.items():
         metrics_data.append({
@@ -201,14 +216,14 @@ def fetch_and_write_metrics(request):
 
     if metrics_data:
         table_id = f"{bq_client.project}.{BQ_DATASET}.{BQ_TABLE}"
-        print(f"Streaming {len(metrics_data)} rows to {table_id}...")
+        logger.info("Streaming %d rows to %s...", len(metrics_data), table_id)
         try:
             errors = bq_client.insert_rows_json(table_id, metrics_data)
             if errors:
-                print(f"Encountered errors writing to BigQuery: {errors}")
+                logger.error("Encountered errors writing to BigQuery: %s", errors)
                 return f"Errors: {errors}", 500
         except Exception as e:
-            print(f"BigQuery output failed: {e}")
+            logger.error("BigQuery output failed: %s", e)
             return f"BigQuery Error: {e}", 500
             
     return "Metrics ingested successfully", 200

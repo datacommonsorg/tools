@@ -177,9 +177,7 @@ Known gaps and planned work; this list is the "more to come".
 * **Noise.** The Apigee latency metric returns 404 daily and is skipped.
 * **Ingestion hygiene.** Make ingestion idempotent per `target_date` so
   retries and manual runs do not duplicate rows; make `backfill.py` take
-  arguments. In `ingestion/main.py`, switch `print` to `logging` (configured so
-  INFO lines still reach Cloud Logging), replace `datetime.utcnow()`, and add
-  type hints.
+  arguments.
 * **Event scrubbing.** A Pub/Sub single message transform (`smt/`) strips
   build `substitutions` and API keys at ingest. It is applied with `gcloud`
   today; manage it in Terraform after a provider upgrade.
