@@ -99,6 +99,8 @@ metrics across environments.
   build events are scrubbed of `substitutions` and API keys at ingest.
 * The dataset ACL is project owners plus named owners. Raw tables have
   Terraform deletion protection.
+* The function source bucket has uniform bucket-level access and enforced
+  public access prevention; only datcom-core and named owners can write it.
 * Terraform state is in a dedicated, versioned bucket readable only by
   datcom-core and named owners (see [Terraform state](#terraform-state)).
 * Nothing in this directory is a secret, including

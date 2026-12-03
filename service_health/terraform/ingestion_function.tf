@@ -29,6 +29,18 @@ resource "google_storage_bucket" "function_code" {
   public_access_prevention    = "enforced"
 }
 
+# With uniform bucket-level access, legacy object ACLs no longer apply, so the
+# people who run Terraform need an explicit object role to read and upload the
+# source zip. The Cloud Functions service agent reads it via its own role.
+# Default projectViewer/projectEditor bucket bindings were removed out of band
+# on 2026-12-03 so only owners can write here.
+resource "google_storage_bucket_iam_member" "function_code_object_admins" {
+  for_each = toset(["group:datcom-core@google.com", "user:gmechali@google.com"])
+  bucket   = google_storage_bucket.function_code.name
+  role     = "roles/storage.objectAdmin"
+  member   = each.value
+}
+
 resource "google_storage_bucket_object" "code_zip" {
   name   = "ingestion-${data.archive_file.function_source.output_md5}.zip"
   bucket = google_storage_bucket.function_code.name
