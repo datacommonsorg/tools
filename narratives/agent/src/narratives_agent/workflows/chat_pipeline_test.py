@@ -63,12 +63,15 @@ Verifies that:
     its system instruction with the date line, and the synthesis request
     opens its final user message with the date line, while the signed turn
     and the follow-up request carry no date.
-12. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` is exhausted, `run_turn` ends the
-    turn in one non-retryable `daily_token_budget_exhausted` terminal frame
-    carrying the effective unavailable message without calling Gemini or MCP
-    and without emitting a debug report, while `chat_disabled` still takes
-    precedence and spent tokens from completed, failed, and canceled turns are
-    recorded into the budget.
+12. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
+    `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is exhausted, `run_turn` ends the turn
+    in one non-retryable `daily_token_budget_exhausted` or
+    `hourly_token_budget_exhausted` terminal frame carrying the effective
+    unavailable message without calling Gemini or MCP and without emitting a
+    debug report (even when configuration is missing), with precedence
+    `chat_disabled` > `daily_token_budget_exhausted` >
+    `hourly_token_budget_exhausted`, and spent tokens from completed, failed,
+    and canceled turns are recorded into the budget.
 13. The server writes exactly one `chat_turn` record for every turn, whether
     the turn completes, is refused, fails, is canceled, or ends because chat
     is disabled. The record holds the transcript's conversation ID, the
@@ -149,6 +152,7 @@ from narratives_agent.settings import (
     DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     DEBUG_REPORT_ENV,
     ENABLE_CHAT_ENV,
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     UNAVAILABLE_MESSAGE_ENV,
 )
 from narratives_agent.telemetry import (
@@ -2801,6 +2805,21 @@ async def test_enable_chat_true_overrides_a_disabled_config(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("budget_env", "expected_reason"),
+    [
+        pytest.param(
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+            id="daily",
+        ),
+        pytest.param(
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED,
+            id="hourly",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     ("unavailable_message", "expected_message"),
     [
         pytest.param(None, DEFAULT_UNAVAILABLE_MESSAGE, id="default message"),
@@ -2812,21 +2831,25 @@ async def test_enable_chat_true_overrides_a_disabled_config(
 async def test_run_turn_aborts_immediately_when_token_budget_is_exhausted(
     monkeypatch: pytest.MonkeyPatch,
     turn: _Turn,
+    budget_env: str,
+    expected_reason: ErrorType,
     unavailable_message: str | None,
     expected_message: str,
 ) -> None:
-    # Test: Pre-turn daily token budget lockout in `run_turn`.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is configured and exhausted,
-    #   `DEBUG_REPORT` is `"on"`, and `UNAVAILABLE_MESSAGE` is unset or padded.
+    # Test: Pre-turn daily and hourly token budget lockout in `run_turn`.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is configured and exhausted, config
+    #   is missing, `DEBUG_REPORT` is `"on"`, and `UNAVAILABLE_MESSAGE` is
+    #   unset or padded.
     # Expectation: `run_turn` emits only a single non-retryable `error`
-    #   terminal frame with `reason="daily_token_budget_exhausted"` and the
-    #   effective unavailable message, omits `debug_report`, makes no
-    #   classifier, MCP, or synthesis calls, and records
-    #   `("refused", "daily_token_budget_exhausted")` in telemetry.
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    #   terminal frame with the matching exhaustion reason and effective
+    #   unavailable message, omits `debug_report`, makes no classifier, MCP, or
+    #   synthesis calls, and records `("refused", expected_reason)`.
+    monkeypatch.setenv(budget_env, "100")
     monkeypatch.setenv(DEBUG_REPORT_ENV, "on")
     if unavailable_message is not None:
         monkeypatch.setenv(UNAVAILABLE_MESSAGE_ENV, unavailable_message)
+    _use_config(monkeypatch, None)
     record_token_usage(100)
 
     async def fail_classify(*args: object, **_: object) -> Admitted:
@@ -2847,38 +2870,66 @@ async def test_run_turn_aborts_immediately_when_token_budget_is_exhausted(
                 "state": TerminalState.ERROR,
                 "idempotency_key": _IDEMPOTENCY_KEY,
                 "error": expected_message,
-                "reason": ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+                "reason": expected_reason,
                 "is_retryable": False,
             },
         )
     ]
     assert turn.synthesis_calls == 0
-    assert turn.finished == [
-        (TerminalState.REFUSED, ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED)
-    ]
+    assert turn.finished == [(TerminalState.REFUSED, expected_reason)]
 
 
 @pytest.mark.asyncio
-async def test_chat_disabled_takes_precedence_over_exhausted_token_budget(
-    monkeypatch: pytest.MonkeyPatch, turn: _Turn
+@pytest.mark.parametrize(
+    ("disable_chat", "daily_limit", "hourly_limit", "expected_reason"),
+    [
+        pytest.param(
+            True,
+            "100",
+            "100",
+            ErrorType.CHAT_DISABLED,
+            id="chat-disabled-over-both",
+        ),
+        pytest.param(
+            False,
+            "100",
+            "100",
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+            id="daily-over-hourly",
+        ),
+        pytest.param(
+            False,
+            "200",
+            "100",
+            ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED,
+            id="hourly-alone",
+        ),
+    ],
+)
+async def test_pre_turn_refusal_precedence_orders_chat_daily_then_hourly(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    disable_chat: bool,
+    daily_limit: str,
+    hourly_limit: str,
+    expected_reason: ErrorType,
 ) -> None:
-    # Test: Precedence between `ENABLE_CHAT=false` and an exhausted budget.
-    # Situation: Both `ENABLE_CHAT` is `"false"` and the instance's daily token
-    #   budget is already exhausted.
-    # Expectation: The turn ends with reason `chat_disabled` rather than
-    #   `daily_token_budget_exhausted`.
-    monkeypatch.setenv(ENABLE_CHAT_ENV, "false")
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    # Test: Precedence among `chat_disabled`, daily budget, and hourly budget.
+    # Situation: 100 tokens are recorded against configured daily and hourly
+    #   caps, with `ENABLE_CHAT=false` or enabled.
+    # Expectation: `run_turn` reports `chat_disabled` >
+    #   `daily_token_budget_exhausted` > `hourly_token_budget_exhausted`.
+    if disable_chat:
+        monkeypatch.setenv(ENABLE_CHAT_ENV, "false")
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, daily_limit)
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, hourly_limit)
     record_token_usage(100)
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
 
     await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
 
     terminal = _get_only_terminal(turn)
-    assert terminal["reason"] == ErrorType.CHAT_DISABLED
-    assert turn.finished == [(TerminalState.REFUSED, ErrorType.CHAT_DISABLED)]
+    assert terminal["reason"] == expected_reason
+    assert turn.finished == [(TerminalState.REFUSED, expected_reason)]
 
 
 @pytest.mark.asyncio
@@ -4002,6 +4053,9 @@ def _refuse_turn_at(
         if reason == "daily_token_budget_exhausted":
             monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
             record_token_usage(100)
+        elif reason == "hourly_token_budget_exhausted":
+            monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+            record_token_usage(100)
         else:
             monkeypatch.setenv(ENABLE_CHAT_ENV, "false")
         return
@@ -4047,6 +4101,7 @@ def _refuse_turn_at(
     [
         ("availability", "chat_disabled"),
         ("availability", "daily_token_budget_exhausted"),
+        ("availability", "hourly_token_budget_exhausted"),
         ("classify", "off_domain"),
         ("discovery", "safety_blocked"),
         ("synthesis", "safety_blocked"),
@@ -4061,9 +4116,10 @@ async def test_a_refused_turn_is_recorded_with_the_stage_of_the_refusal(
     reason: str,
 ) -> None:
     # Test: The `chat_turn` record of a refused turn.
-    # Situation: Chat is disabled, the daily token budget is exhausted, the
-    #   classifier refuses the query, Gemini blocks a discovery call after a
-    #   processing run in the same turn, or Gemini blocks the synthesis prompt.
+    # Situation: Chat is disabled, the daily or hourly token budget is
+    #   exhausted, the classifier refuses the query, Gemini blocks a discovery
+    #   call after a processing run in the same turn, or Gemini blocks the
+    #   synthesis prompt.
     # Expectation: The server writes exactly one record. It holds the
     #   terminal state and the outcome `refused`, the reason code, the stage
     #   at which the turn was refused, and the transcript's conversation ID.

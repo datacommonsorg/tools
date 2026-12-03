@@ -11,10 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Tests for the per-instance rolling Gemini token budget.
+"""Tests for the per-instance rolling Gemini token budgets.
 
-Verifies that `RollingTokenBudget`, `DailyTokenBudgetRecord`, and the
-module-level token-budget facade:
+Verifies that `RollingTokenBudget`, `DailyTokenBudgetRecord`,
+`HourlyTokenBudgetRecord`, and the module-level token-budget facade:
 1. Reject non-positive `limit_tokens`, `slot_count`, and `slot_seconds`.
 2. Accumulate token counts across turns and exhaust at the exact limit.
 3. Ignore zero and negative token counts without altering existing usage.
@@ -22,36 +22,47 @@ module-level token-budget facade:
    ring cycles, and clear fully when advancing by at least `slot_count` slots.
 5. Ignore same-slot ticks and backward clock skew without resetting counters,
    misplacing tokens into stale slots, or re-emitting suppressed events.
-6. Emit `warning` at 80% and `exhausted` at 100% (including when a single turn
+6. Honor an explicit `now=` monotonic timestamp on `__init__()`,
+   `is_exhausted()`, and `record()` without invoking the instance clock.
+7. Emit `warning` at 80% and `exhausted` at 100% (including when a single turn
    pushes usage past both), with independent `slot_count`-slot cooldowns that
    re-arm in lockstep with slot expiration.
-7. Fix the four `StructuredRecord` header fields as `init=False` on
-   `DailyTokenBudgetRecord` and serialize compact JSON with `schema_version` 2
-   and `window_seconds`.
-8. Resolve from `DAILY_TOKEN_BUDGET_PER_INSTANCE` via the facade
-   (`init_token_budgets`, `get_exhausted_budget_reason`, `record_token_usage`,
-   `reset_token_budgets`), enforce a `1440 * 60s` rolling window, emit
-   `daily_token_budget` telemetry with `window_seconds: 86400`, preserve
-   singleton usage until reset, and log one startup `INFO` line describing the
-   rolling 24-hour limit or disabled state.
+8. Fix the four `StructuredRecord` header fields as `init=False` in declaration
+   order on both `DailyTokenBudgetRecord` and `HourlyTokenBudgetRecord`, and
+   serialize compact JSON with `schema_version` 2 (`86400s`) and
+   `schema_version` 1 (`3600s`).
+9. Snapshot `DAILY_TOKEN_BUDGET_PER_INSTANCE` (`1440 * 60s`) and
+   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` (`60 * 60s`) atomically via the facade,
+   evaluate and record both windows at the same timestamp so hourly usage never
+   exceeds daily usage across slot boundaries, keep hourly's high-water slot
+   aligned during daily lockout, prefer `DAILY_TOKEN_BUDGET_EXHAUSTED` over
+   `HOURLY_TOKEN_BUDGET_EXHAUSTED`, recover hourly capacity while retaining
+   daily spend, emit all four threshold records when a single turn crosses both
+   caps, log one startup `INFO` line for all four configurations, and emit a
+   non-fatal startup `WARNING` when `hourly >= daily` (while still emitting
+   hourly threshold telemetry).
 """
 
 import dataclasses
+import itertools
 import json
 import logging
 import time
+from collections.abc import Iterator
 
 import pytest
 
 from narratives_agent import token_budget
 from narratives_agent.settings import (
     DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+    HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     get_settings,
 )
 from narratives_agent.telemetry import ErrorType, write_structured_record
 from narratives_agent.token_budget import (
     BudgetEventState,
     DailyTokenBudgetRecord,
+    HourlyTokenBudgetRecord,
     MonotonicClock,
     RollingTokenBudget,
     get_exhausted_budget_reason,
@@ -61,7 +72,7 @@ from narratives_agent.token_budget import (
 )
 
 type _ThresholdEvent = tuple[BudgetEventState, int, int]
-type _RecordEvent = tuple[int, BudgetEventState, int, int, int]
+type _RecordEvent = tuple[str, int, BudgetEventState, int, int, int]
 
 
 def _make_budget(
@@ -88,12 +99,13 @@ def _make_budget(
 
 
 def _parse_budget_records(lines: list[str]) -> list[_RecordEvent]:
-    """Decodes emitted `daily_token_budget` JSON lines into field tuples."""
+    """Decodes emitted token-budget JSON lines into field tuples."""
     events: list[_RecordEvent] = []
     for line in lines:
         payload = json.loads(line)
         events.append(
             (
+                payload["event"],
                 payload["schema_version"],
                 BudgetEventState(payload["state"]),
                 payload["used_tokens"],
@@ -440,21 +452,96 @@ def test_cooldown_rearms_at_exact_slot_expiration_boundary(
     ]
 
 
-def test_a_caller_cannot_set_the_first_four_budget_record_keys() -> None:
-    # Test: The fields of `DailyTokenBudgetRecord` that a caller cannot pass.
-    # Situation: The test inspects the dataclass fields of
-    #   `DailyTokenBudgetRecord`.
-    # Expectation: `severity`, `message`, `event`, and `schema_version` are the
-    #   only fields with `init=False`, so callers cannot override the header.
-    fixed = [
-        field.name
-        for field in dataclasses.fields(DailyTokenBudgetRecord)
-        if not field.init
+def test_explicit_now_overrides_instance_clock_without_calling_it() -> None:
+    # Test: Optional `now=` on `__init__()`, `record()`, and `is_exhausted()`.
+    # Situation: A `4 * 60s` budget is initialized with `now=0.0` and a
+    #   counting clock, then callers pass explicit `now=` values to `record()`
+    #   and `is_exhausted()` across a full slot expiration boundary (`240.0`).
+    # Expectation: The instance clock is never invoked, and explicit timestamps
+    #   drive initialization, accumulation, and slot expiration.
+    clock_calls = 0
+
+    def counting_clock() -> float:
+        nonlocal clock_calls
+        clock_calls += 1
+        return 0.0
+
+    events: list[_ThresholdEvent] = []
+    budget = RollingTokenBudget(
+        100,
+        slot_count=4,
+        slot_seconds=60,
+        clock=counting_clock,
+        now=0.0,
+        on_threshold=lambda state, used, limit: events.append(
+            (state, used, limit)
+        ),
+    )
+    assert clock_calls == 0
+
+    budget.record(60, now=0.0)
+    budget.record(40, now=60.0)
+    assert budget.is_exhausted(now=239.9)
+    assert not budget.is_exhausted(now=240.0)
+    assert clock_calls == 0
+    assert events == [
+        (BudgetEventState.WARNING, 100, 100),
+        (BudgetEventState.EXHAUSTED, 100, 100),
     ]
 
+
+@pytest.mark.parametrize(
+    "record_cls",
+    [
+        pytest.param(DailyTokenBudgetRecord, id="daily"),
+        pytest.param(HourlyTokenBudgetRecord, id="hourly"),
+    ],
+)
+def test_a_caller_cannot_set_the_first_four_budget_record_keys(
+    record_cls: type[DailyTokenBudgetRecord] | type[HourlyTokenBudgetRecord],
+) -> None:
+    # Test: Declaration order and `init=False` header fields on budget records.
+    # Situation: The test inspects `dataclasses.fields` for
+    #   `DailyTokenBudgetRecord` and `HourlyTokenBudgetRecord`.
+    # Expectation: All eight fields remain in `StructuredRecord` declaration
+    #   order, and `severity`, `message`, `event`, and `schema_version` are the
+    #   only fields with `init=False`.
+    all_fields = dataclasses.fields(record_cls)
+    assert [field.name for field in all_fields] == [
+        "severity",
+        "message",
+        "event",
+        "schema_version",
+        "state",
+        "used_tokens",
+        "limit_tokens",
+        "window_seconds",
+    ]
+    fixed = [field.name for field in all_fields if not field.init]
     assert fixed == ["severity", "message", "event", "schema_version"]
 
 
+@pytest.mark.parametrize(
+    ("record_cls", "label", "event", "schema_version", "window_seconds"),
+    [
+        pytest.param(
+            DailyTokenBudgetRecord,
+            "daily",
+            "daily_token_budget",
+            2,
+            86400,
+            id="daily",
+        ),
+        pytest.param(
+            HourlyTokenBudgetRecord,
+            "hourly",
+            "hourly_token_budget",
+            1,
+            3600,
+            id="hourly",
+        ),
+    ],
+)
 @pytest.mark.parametrize(
     ("state", "expected_severity", "used_tokens"),
     [
@@ -462,34 +549,39 @@ def test_a_caller_cannot_set_the_first_four_budget_record_keys() -> None:
         pytest.param(BudgetEventState.EXHAUSTED, "ERROR", 1000, id="exhausted"),
     ],
 )
-def test_daily_token_budget_record_emits_compact_structured_json(
+def test_token_budget_record_emits_compact_structured_json(
     structured_lines: list[str],
+    record_cls: type[DailyTokenBudgetRecord] | type[HourlyTokenBudgetRecord],
+    label: str,
+    event: str,
+    schema_version: int,
+    window_seconds: int,
     state: BudgetEventState,
     expected_severity: str,
     used_tokens: int,
 ) -> None:
-    # Test: Structured `daily_token_budget` schema, formatting, and severity.
-    # Situation: `DailyTokenBudgetRecord` is written for the `warning` and
-    #   `exhausted` states via `write_structured_record`.
+    # Test: Structured token-budget schema, formatting, and severity.
+    # Situation: `DailyTokenBudgetRecord` or `HourlyTokenBudgetRecord` is
+    #   written for `warning` and `exhausted` via `write_structured_record`.
     # Expectation: One compact JSON line is emitted with keys in
-    #   `StructuredRecord` declaration order, `schema_version` 2, derived
-    #   severity (`WARNING` or `ERROR`), and `window_seconds`.
+    #   `StructuredRecord` declaration order, matching `schema_version`,
+    #   derived severity (`WARNING` or `ERROR`), and `window_seconds`.
     write_structured_record(
-        DailyTokenBudgetRecord(
+        record_cls(
             state=state,
             used_tokens=used_tokens,
             limit_tokens=1000,
-            window_seconds=86400,
+            window_seconds=window_seconds,
         )
     )
 
     (message,) = structured_lines
     assert message == (
         f'{{"severity":"{expected_severity}",'
-        f'"message":"daily token budget {state}",'
-        '"event":"daily_token_budget","schema_version":2,'
+        f'"message":"{label} token budget {state}",'
+        f'"event":"{event}","schema_version":{schema_version},'
         f'"state":"{state}","used_tokens":{used_tokens},'
-        '"limit_tokens":1000,"window_seconds":86400}'
+        f'"limit_tokens":1000,"window_seconds":{window_seconds}}}'
     )
 
 
@@ -499,8 +591,8 @@ def test_token_budget_facade_tracks_usage_emits_telemetry_and_resets(
 ) -> None:
     # Test: Process singleton accounting, telemetry, and reset via the facade.
     # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is unset (recording tokens
-    #   is a no-op), then set to 500, recorded across two calls up to the cap,
-    #   re-initialized via `init_token_budgets()`, and cleared with
+    #   is a no-op), then set to 500 and reset, recorded across two calls up to
+    #   the cap, re-initialized via `init_token_budgets()`, and cleared with
     #   `reset_token_budgets()`.
     # Expectation: Exhaustion reason is `None` while unset or below cap,
     #   becomes `DAILY_TOKEN_BUDGET_EXHAUSTED` once 500 tokens accumulate,
@@ -514,12 +606,13 @@ def test_token_budget_facade_tracks_usage_emits_telemetry_and_resets(
 
     monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "500")
     get_settings.cache_clear()
+    reset_token_budgets()
 
     assert get_exhausted_budget_reason() is None
     record_token_usage(400)
     assert get_exhausted_budget_reason() is None
     assert _parse_budget_records(structured_lines) == [
-        (2, BudgetEventState.WARNING, 400, 500, 86400)
+        ("daily_token_budget", 2, BudgetEventState.WARNING, 400, 500, 86400)
     ]
 
     record_token_usage(100)
@@ -527,8 +620,8 @@ def test_token_budget_facade_tracks_usage_emits_telemetry_and_resets(
         get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
     )
     assert _parse_budget_records(structured_lines) == [
-        (2, BudgetEventState.WARNING, 400, 500, 86400),
-        (2, BudgetEventState.EXHAUSTED, 500, 500, 86400),
+        ("daily_token_budget", 2, BudgetEventState.WARNING, 400, 500, 86400),
+        ("daily_token_budget", 2, BudgetEventState.EXHAUSTED, 500, 500, 86400),
     ]
 
     init_token_budgets()
@@ -546,51 +639,138 @@ def test_token_budget_facade_tracks_usage_emits_telemetry_and_resets(
     )
 
 
-def test_token_budget_facade_uses_rolling_1440_by_60s_window(
+@pytest.mark.parametrize(
+    (
+        "env_var",
+        "window_seconds",
+        "expected_reason",
+        "expected_event",
+        "expected_schema_version",
+    ),
+    [
+        pytest.param(
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            86400,
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+            "daily_token_budget",
+            2,
+            id="daily-1440x60s",
+        ),
+        pytest.param(
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            3600,
+            ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED,
+            "hourly_token_budget",
+            1,
+            id="hourly-60x60s",
+        ),
+    ],
+)
+def test_token_budget_facade_uses_rolling_window(
     monkeypatch: pytest.MonkeyPatch,
+    structured_lines: list[str],
+    env_var: str,
+    window_seconds: int,
+    expected_reason: ErrorType,
+    expected_event: str,
+    expected_schema_version: int,
 ) -> None:
-    # Test: Daily facade rolling window length (`86400s`) and `60s` slot width.
-    # Situation: With `time.monotonic` stubbed and a 100-token daily cap, 60
-    #   tokens are recorded at `t=0.0` (slot 0) and 40 at `t=60.0` (slot 1).
-    #   Time advances to `86399.9`, `86400.0` (where 60 more tokens are
-    #   recorded), `86459.9`, and `86460.0`.
-    # Expectation: Exhaustion holds through `86399.9`, slot 0 expires at
-    #   `86400.0` while slot 1's 40 tokens remain counted (59 fits, 60
-    #   re-exhausts), and slot 1 expires at `86460.0`.
+    # Test: Single-budget rolling window length (`86400s` / `3600s`), `60s`
+    #   slot width, and threshold telemetry.
+    # Situation: Only `env_var` is set (`"100"`) with `time.monotonic` stubbed.
+    #   60 tokens are recorded at `t=0.0` (slot 0) and 40 at `t=60.0` (slot 1).
+    #   Time advances to `window_seconds - 0.1`, `window_seconds` (where 60
+    #   more tokens are recorded), `window_seconds + 59.9`, and
+    #   `window_seconds + 60.0`.
+    # Expectation: Exhaustion emits matching `warning` and `exhausted` records,
+    #   holds through `window_seconds - 0.1`, expires slot 0 at
+    #   `window_seconds` while keeping slot 1's 40 tokens, and expires slot 1
+    #   at `window_seconds + 60.0`.
     now = 0.0
     monkeypatch.setattr(time, "monotonic", lambda: now)
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    monkeypatch.setenv(env_var, "100")
     get_settings.cache_clear()
 
     record_token_usage(60)
+    assert get_exhausted_budget_reason() is None
     now = 60.0
     record_token_usage(40)
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
+    assert get_exhausted_budget_reason() is expected_reason
+    assert _parse_budget_records(structured_lines) == [
+        (
+            expected_event,
+            expected_schema_version,
+            BudgetEventState.WARNING,
+            100,
+            100,
+            window_seconds,
+        ),
+        (
+            expected_event,
+            expected_schema_version,
+            BudgetEventState.EXHAUSTED,
+            100,
+            100,
+            window_seconds,
+        ),
+    ]
 
-    now = 86399.9
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
+    now = window_seconds - 0.1
+    assert get_exhausted_budget_reason() is expected_reason
 
-    now = 86400.0  # slot 0 (60) expires; slot 1 (40) remains
+    now = float(window_seconds)  # slot 0 (60) expires; slot 1 (40) remains
     assert get_exhausted_budget_reason() is None
     record_token_usage(59)
     assert get_exhausted_budget_reason() is None
     record_token_usage(1)
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
+    assert get_exhausted_budget_reason() is expected_reason
 
-    now = 86459.9
-    assert (
-        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
-    )
+    now = window_seconds + 59.9
+    assert get_exhausted_budget_reason() is expected_reason
 
-    now = 86460.0  # slot 1 (40) expires; slot 1440 (60) remains
+    now = float(window_seconds + 60)  # slot 1 (40) expires; newer 60 remains
     assert get_exhausted_budget_reason() is None
     record_token_usage(39)
+    assert get_exhausted_budget_reason() is None
+    record_token_usage(1)
+    assert get_exhausted_budget_reason() is expected_reason
+
+
+def test_dual_budgets_share_single_clock_read_across_slot_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: Shared timestamp alignment across write and check slot boundaries.
+    # Situation: Both caps are set (`daily=200`, `hourly=100`).
+    #   `init_token_budgets()` runs at `t=0.0`; `record_token_usage(100)` runs
+    #   with a clock that steps from `59.9` to `60.0` if read twice; then
+    #   `get_exhausted_budget_reason()` runs with a clock that steps backward
+    #   from `3600.0` to `3599.9` if read twice.
+    # Expectation: Hourly records into slot 0 alongside daily so at `3600.0`
+    #   hourly expires while daily retains 100 (hourly usage never exceeds
+    #   daily usage); an unshared second read on either operation would leave
+    #   hourly exhausted at `3600.0`.
+    ticks: Iterator[float] = itertools.repeat(0.0)
+
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    get_settings.cache_clear()
+
+    init_token_budgets()
+
+    ticks = iter([59.9, 60.0])
+    record_token_usage(100)
+
+    # At `3600.0`, slot 0 (written at `59.9`) expires from the hourly window
+    # while staying in the daily window. `3599.9` catches an unshared second
+    # clock read by keeping hourly inside slot 59 (still exhausted).
+    ticks = iter([3600.0, 3599.9])
+    assert get_exhausted_budget_reason() is None
+
+    # Confirm daily kept the 100 tokens while hourly dropped to 0 (hourly usage
+    # never exceeds daily usage).
+    ticks = itertools.repeat(3600.0)
+    record_token_usage(99)
     assert get_exhausted_budget_reason() is None
     record_token_usage(1)
     assert (
@@ -598,27 +778,107 @@ def test_token_budget_facade_uses_rolling_1440_by_60s_window(
     )
 
 
+def test_single_turn_crossing_both_caps_emits_all_four_threshold_records(
+    monkeypatch: pytest.MonkeyPatch,
+    structured_lines: list[str],
+) -> None:
+    # Test: Simultaneous 80% and 100% emission across both budgets in one call.
+    # Situation: `daily=200` and `hourly=100` are both enabled, and one turn
+    #   records 250 tokens.
+    # Expectation: All four records (`daily_token_budget` warning/exhausted and
+    #   `hourly_token_budget` warning/exhausted) emit in order.
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    get_settings.cache_clear()
+
+    record_token_usage(250)
+
+    assert _parse_budget_records(structured_lines) == [
+        ("daily_token_budget", 2, BudgetEventState.WARNING, 250, 200, 86400),
+        ("daily_token_budget", 2, BudgetEventState.EXHAUSTED, 250, 200, 86400),
+        ("hourly_token_budget", 1, BudgetEventState.WARNING, 250, 100, 3600),
+        ("hourly_token_budget", 1, BudgetEventState.EXHAUSTED, 250, 100, 3600),
+    ]
+
+
+def test_dual_budgets_prefer_daily_reason_and_recover_hourly_independently(
+    monkeypatch: pytest.MonkeyPatch,
+    structured_lines: list[str],
+) -> None:
+    # Test: Daily-before-hourly precedence, independent recovery, and reset.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is `"150"` and
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is `"100"`. 100 tokens are recorded
+    #   at `t=0.0`, time advances to `3600.0` (hourly clears while daily keeps
+    #   100), 50 tokens are recorded (daily hits 150), and 50 more tokens are
+    #   recorded (hourly also hits 100). Finally `reset_token_budgets()` runs.
+    # Expectation: Hourly blocks alone at `t=0.0`, clears at `t=3600.0`, daily
+    #   blocks at 150 and takes precedence over hourly when both are exhausted,
+    #   both record types emit with their own schema version and window width,
+    #   and `reset_token_budgets()` clears both windows.
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "150")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    get_settings.cache_clear()
+
+    record_token_usage(100)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
+    )
+
+    now = 3600.0  # hourly resets to 0; daily retains 100
+    assert get_exhausted_budget_reason() is None
+
+    record_token_usage(50)  # daily=150 (exhausted), hourly=50
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
+
+    record_token_usage(50)  # daily=200 (exhausted), hourly=100 (exhausted)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
+    assert _parse_budget_records(structured_lines) == [
+        ("hourly_token_budget", 1, BudgetEventState.WARNING, 100, 100, 3600),
+        ("hourly_token_budget", 1, BudgetEventState.EXHAUSTED, 100, 100, 3600),
+        ("daily_token_budget", 2, BudgetEventState.WARNING, 150, 150, 86400),
+        ("daily_token_budget", 2, BudgetEventState.EXHAUSTED, 150, 150, 86400),
+        ("hourly_token_budget", 1, BudgetEventState.WARNING, 100, 100, 3600),
+        ("hourly_token_budget", 1, BudgetEventState.EXHAUSTED, 100, 100, 3600),
+    ]
+
+    reset_token_budgets()
+    assert get_exhausted_budget_reason() is None
+    record_token_usage(99)
+    assert get_exhausted_budget_reason() is None
+
+
 @pytest.mark.parametrize(
-    "raw_value",
+    ("daily_raw", "hourly_raw"),
     [
-        pytest.param(None, id="unset"),
-        pytest.param("  ", id="blank"),
+        pytest.param(None, None, id="both-unset"),
+        pytest.param("  ", "  ", id="both-blank"),
+        pytest.param(None, "  ", id="unset-and-blank"),
     ],
 )
 def test_init_token_budgets_logs_info_when_disabled(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    raw_value: str | None,
+    daily_raw: str | None,
+    hourly_raw: str | None,
 ) -> None:
-    # Test: Startup `INFO` log when `DAILY_TOKEN_BUDGET_PER_INSTANCE` is
-    #   disabled.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is unset or blank and
-    #   `init_token_budgets()` runs.
-    # Expectation: One `INFO` log line states the variable is unset or blank
-    #   and enforcement is disabled, and subsequent usage is not capped.
-    if raw_value is not None:
-        monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, raw_value)
-        get_settings.cache_clear()
+    # Test: Startup `INFO` log and snapshot when both variables are disabled.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` and
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` are unset or blank when
+    #   `init_token_budgets()` runs; later env vars are populated and the
+    #   settings cache is cleared without calling `reset_token_budgets()`.
+    # Expectation: One `INFO` log line names both variables as unset or blank
+    #   and enforcement disabled, and the disabled snapshot stays in effect.
+    if daily_raw is not None:
+        monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, daily_raw)
+    if hourly_raw is not None:
+        monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, hourly_raw)
+    get_settings.cache_clear()
 
     with caplog.at_level(logging.INFO, logger=token_budget.logger.name):
         init_token_budgets()
@@ -627,24 +887,101 @@ def test_init_token_budgets_logs_info_when_disabled(
     assert record.levelname == "INFO"
     message = record.getMessage()
     assert DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV in message
+    assert HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV in message
     assert "unset or blank" in message
     assert "disabled" in message
+
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "10")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "10")
+    get_settings.cache_clear()
     record_token_usage(500)
     assert get_exhausted_budget_reason() is None
 
 
-def test_init_token_budgets_initializes_and_logs_info_when_enabled(
+@pytest.mark.parametrize(
+    (
+        "active_env",
+        "blank_env",
+        "limit_raw",
+        "raised_raw",
+        "window_text",
+        "expected_reason",
+    ),
+    [
+        pytest.param(
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            "500",
+            "1000",
+            "500 tokens per rolling 24-hour window",
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+            id="daily-only",
+        ),
+        pytest.param(
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            "100",
+            "500",
+            "100 tokens per rolling 1-hour window",
+            ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED,
+            id="hourly-only",
+        ),
+    ],
+)
+def test_init_token_budgets_initializes_and_logs_info_for_single_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    active_env: str,
+    blank_env: str,
+    limit_raw: str,
+    raised_raw: str,
+    window_text: str,
+    expected_reason: ErrorType,
+) -> None:
+    # Test: Startup snapshot and `INFO` log when only one cap is configured.
+    # Situation: `active_env` is set to `limit_raw` while `blank_env` is blank.
+    #   After `init_token_budgets()`, `active_env` is raised and `blank_env` is
+    #   set to `"1"` with `get_settings.cache_clear()` (no reset).
+    # Expectation: One `INFO` line reports `active_env` without naming
+    #   `blank_env` (no `WARNING`), the unset window remains disabled, and
+    #   `int(limit_raw)` tokens exhaust the cached startup singleton.
+    monkeypatch.setenv(active_env, limit_raw)
+    monkeypatch.setenv(blank_env, "  ")
+    get_settings.cache_clear()
+
+    with caplog.at_level(logging.INFO, logger=token_budget.logger.name):
+        init_token_budgets()
+
+    (record,) = caplog.records
+    assert record.levelname == "INFO"
+    message = record.getMessage()
+    assert window_text in message
+    assert active_env in message
+    assert blank_env not in message
+
+    # Mutate both env vars after startup without `reset_token_budgets()`.
+    monkeypatch.setenv(active_env, raised_raw)
+    monkeypatch.setenv(blank_env, "1")
+    get_settings.cache_clear()
+    record_token_usage(1)
+    assert get_exhausted_budget_reason() is None
+    record_token_usage(int(limit_raw) - 1)
+    assert get_exhausted_budget_reason() is expected_reason
+
+
+def test_init_token_budgets_logs_info_without_warning_when_hourly_below_daily(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Test: Startup initialization and `INFO` log when a daily cap is set.
-    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is set to `"500"`,
-    #   `init_token_budgets()` runs, and the environment is then raised to
-    #   `"1000"` without resetting the singleton.
-    # Expectation: One `INFO` log line reports the configured 500-token rolling
-    #   24-hour limit, and 500 recorded tokens exhaust the cached startup
-    #   singleton.
+    # Test: Startup initialization and `INFO` log when both caps are configured
+    #   with `hourly < daily`.
+    # Situation: `DAILY_TOKEN_BUDGET_PER_INSTANCE` is `"500"` and
+    #   `HOURLY_TOKEN_BUDGET_PER_INSTANCE` is `"100"`. `init_token_budgets()`
+    #   runs, then both env vars are raised without resetting singletons.
+    # Expectation: Exactly one `INFO` log line names both limits and env vars
+    #   with no `WARNING`, and both singletons keep their startup limits.
     monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "500")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
     get_settings.cache_clear()
 
     with caplog.at_level(logging.INFO, logger=token_budget.logger.name):
@@ -654,11 +991,193 @@ def test_init_token_budgets_initializes_and_logs_info_when_enabled(
     assert record.levelname == "INFO"
     message = record.getMessage()
     assert "500 tokens per rolling 24-hour window" in message
+    assert "100 tokens per rolling 1-hour window" in message
     assert DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV in message
-    # Raise the env var after startup so exhaustion at 500 proves eager init.
-    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "1000")
+    assert HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV in message
+
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "2000")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "1000")
     get_settings.cache_clear()
-    record_token_usage(500)
+    record_token_usage(100)
+    assert (
+        get_exhausted_budget_reason() is ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED
+    )
+    record_token_usage(400)
     assert (
         get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
     )
+
+
+@pytest.mark.parametrize(
+    ("daily_raw", "hourly_raw", "turn_tokens", "expected_records"),
+    [
+        pytest.param(
+            "500",
+            "500",
+            (400, 100),
+            [
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.WARNING,
+                    400,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.WARNING,
+                    400,
+                    500,
+                    3600,
+                ),
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    3600,
+                ),
+            ],
+            id="equal",
+        ),
+        pytest.param(
+            "500",
+            "750",
+            (500, 100, 150),
+            [
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.WARNING,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "daily_token_budget",
+                    2,
+                    BudgetEventState.EXHAUSTED,
+                    500,
+                    500,
+                    86400,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.WARNING,
+                    600,
+                    750,
+                    3600,
+                ),
+                (
+                    "hourly_token_budget",
+                    1,
+                    BudgetEventState.EXHAUSTED,
+                    750,
+                    750,
+                    3600,
+                ),
+            ],
+            id="hourly-greater",
+        ),
+    ],
+)
+def test_init_token_budgets_warns_when_hourly_is_at_or_above_daily(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    structured_lines: list[str],
+    daily_raw: str,
+    hourly_raw: str,
+    turn_tokens: tuple[int, ...],
+    expected_records: list[_RecordEvent],
+) -> None:
+    # Test: Non-fatal startup `WARNING` and runtime semantics when
+    #   `hourly >= daily`.
+    # Situation: Both caps are configured with `hourly == daily` (`500`/`500`)
+    #   or `hourly > daily` (`500`/`750`), `init_token_budgets()` runs, and
+    #   turns (including in-flight overshoot past `daily`) cross both 80% and
+    #   100% of `hourly`.
+    # Expectation: Startup succeeds, logs one `INFO` summary and one `WARNING`
+    #   naming both environment variables and their values and noting the
+    #   hourly cap is shadowed by the daily cap; once `daily` is reached,
+    #   `get_exhausted_budget_reason()` returns `DAILY_TOKEN_BUDGET_EXHAUSTED`
+    #   (shadowing hourly refusal) while `hourly_token_budget` `warning` and
+    #   `exhausted` records still emit with `schema_version=1` and
+    #   `window_seconds=3600`.
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, daily_raw)
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, hourly_raw)
+    get_settings.cache_clear()
+
+    with caplog.at_level(logging.INFO, logger=token_budget.logger.name):
+        init_token_budgets()
+
+    info_record, warning_record = caplog.records
+    assert info_record.levelname == "INFO"
+    assert warning_record.levelname == "WARNING"
+    warning_message = warning_record.getMessage()
+    assert HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV in warning_message
+    assert DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV in warning_message
+    assert hourly_raw in warning_message
+    assert daily_raw in warning_message
+    assert "shadowed" in warning_message
+
+    daily_limit = int(daily_raw)
+    total_tokens = 0
+    for tokens in turn_tokens:
+        record_token_usage(tokens)
+        total_tokens += tokens
+        expected_reason = (
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+            if total_tokens >= daily_limit
+            else None
+        )
+        assert get_exhausted_budget_reason() is expected_reason
+
+    assert _parse_budget_records(structured_lines) == expected_records
+
+
+def test_daily_lockout_check_still_advances_hourly_high_water_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    structured_lines: list[str],
+) -> None:
+    # Test: Non-short-circuiting hourly slot advance during daily lockout.
+    # Situation: `daily=200` and `hourly=100` are both exhausted at `t=0.0`
+    #   (slot 0). `get_exhausted_budget_reason()` runs at `t=3600.0` (slot 60),
+    #   where daily is still exhausted, then the clock skews backward to
+    #   `t=3540.0` (slot 59) when an in-flight turn records 80 tokens.
+    # Expectation: The check at `t=3600.0` returns
+    #   `DAILY_TOKEN_BUDGET_EXHAUSTED` and still advances hourly to slot 60
+    #   (expiring slot 0), so the backward-skewed write at `t=3540.0` clamps to
+    #   slot 60 and emits `hourly_token_budget` `warning` for `80/100` (not
+    #   suppressed inside slot 59 with stale `280/100`).
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setenv(DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV, "200")
+    monkeypatch.setenv(HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV, "100")
+    get_settings.cache_clear()
+
+    record_token_usage(200)
+    structured_lines.clear()
+
+    now = 3600.0
+    assert (
+        get_exhausted_budget_reason() is ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED
+    )
+
+    now = 3540.0
+    record_token_usage(80)
+    assert _parse_budget_records(structured_lines) == [
+        ("hourly_token_budget", 1, BudgetEventState.WARNING, 80, 100, 3600),
+    ]

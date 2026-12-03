@@ -677,8 +677,8 @@ def _resolve_refusal_stage(
     `TurnTelemetry.phase` records the duration of a phase when the phase
     ends, including when a refusal ends it. The stage is therefore the last
     phase of `_REFUSAL_STAGE_BY_PHASE` that has a duration. When the server
-    refuses a turn before any phase runs, it does so because chat is
-    disabled.
+    refuses a turn before any phase runs, it does so because chat is disabled
+    or an instance's daily or hourly token budget is exhausted.
     """
     if state != TerminalState.REFUSED:
         return None
