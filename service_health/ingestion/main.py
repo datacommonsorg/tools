@@ -16,7 +16,6 @@ import calendar
 import logging
 import os
 import sys
-import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -46,7 +45,7 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
     Triggered daily by Cloud Scheduler.
     """
     monitoring_client = monitoring_v3.MetricServiceClient()
-    bq_client = bigquery.Client()
+    bq_client = bigquery.Client(project=PROJECT_ID or None)
     
     # We will use the caller's project as the scoping project 
     project_name = f"projects/{bq_client.project}"
@@ -114,27 +113,26 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                     "aggregation": count_aggregation,
                 }
             )
+            for result in count_results:
+                raw_name = result.resource.labels.get(source['service_label'])
+                if not raw_name: continue
+                if source['prefix'] == 'endpoints' and raw_name.endswith('.googleapis.com'): continue
+            
+                # Prefix the service to easily distinguish GKE vs Cloud Run in the DB
+                service_name = f"{source['prefix']}--{raw_name}"
+                response_class = result.metric.labels.get("response_code_class", "2xx")
+            
+                if result.points:
+                    val = result.points[0].value.int64_value
+                    metrics_by_service[service_name]["total_requests"] += val
+                    if result.resource.labels.get("project_id"):
+                        metrics_by_service[service_name]["project_id"] = result.resource.labels.get("project_id")
+                    if str(response_class).startswith("5"):
+                        metrics_by_service[service_name]["error_5xx_requests"] += val
+                    elif str(response_class).startswith("4"):
+                        metrics_by_service[service_name]["error_4xx_requests"] += val
         except Exception as e:
             logger.warning("Skipping %s due to error: %s", source['counts'], e)
-            count_results = []
-        for result in count_results:
-            raw_name = result.resource.labels.get(source['service_label'])
-            if not raw_name: continue
-            if source['prefix'] == 'endpoints' and raw_name.endswith('.googleapis.com'): continue
-            
-            # Prefix the service to easily distinguish GKE vs Cloud Run in the DB
-            service_name = f"{source['prefix']}--{raw_name}"
-            response_class = result.metric.labels.get("response_code_class", "2xx")
-            
-            if result.points:
-                val = result.points[0].value.int64_value
-                metrics_by_service[service_name]["total_requests"] += val
-                if result.resource.labels.get("project_id"):
-                    metrics_by_service[service_name]["project_id"] = result.resource.labels.get("project_id")
-                if str(response_class).startswith("5"):
-                    metrics_by_service[service_name]["error_5xx_requests"] += val
-                elif str(response_class).startswith("4"):
-                    metrics_by_service[service_name]["error_4xx_requests"] += val
 
         # B. Fetch P50 Latency
         p50_aggregation = monitoring_v3.Aggregation(
@@ -152,18 +150,17 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                     "aggregation": p50_aggregation,
                 }
             )
+            for result in p50_results:
+                raw_name = result.resource.labels.get(source['service_label'])
+                if source['prefix'] == 'endpoints' and raw_name and raw_name.endswith('.googleapis.com'): continue
+                if raw_name and result.points:
+                    service_name = f"{source['prefix']}--{raw_name}"
+                    val = result.points[0].value.double_value
+                    if source['prefix'] == 'endpoints': 
+                        val *= 1000.0
+                    metrics_by_service[service_name]["p50_ms"] = val
         except Exception as e:
             logger.warning("Skipping P50 %s due to error: %s", source['latency'], e)
-            p50_results = []
-        for result in p50_results:
-            raw_name = result.resource.labels.get(source['service_label'])
-            if source['prefix'] == 'endpoints' and raw_name and raw_name.endswith('.googleapis.com'): continue
-            if raw_name and result.points:
-                service_name = f"{source['prefix']}--{raw_name}"
-                val = result.points[0].value.double_value
-                if source['prefix'] == 'endpoints': 
-                    val *= 1000.0
-                metrics_by_service[service_name]["p50_ms"] = val
 
         # C. Fetch P95 Latency
         p95_aggregation = monitoring_v3.Aggregation(
@@ -181,18 +178,17 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                     "aggregation": p95_aggregation,
                 }
             )
+            for result in p95_results:
+                raw_name = result.resource.labels.get(source['service_label'])
+                if source['prefix'] == 'endpoints' and raw_name and raw_name.endswith('.googleapis.com'): continue
+                if raw_name and result.points:
+                    service_name = f"{source['prefix']}--{raw_name}"
+                    val = result.points[0].value.double_value
+                    if source['prefix'] == 'endpoints': 
+                        val *= 1000.0
+                    metrics_by_service[service_name]["p95_ms"] = val
         except Exception as e:
             logger.warning("Skipping P95 %s due to error: %s", source['latency'], e)
-            p95_results = []
-        for result in p95_results:
-            raw_name = result.resource.labels.get(source['service_label'])
-            if source['prefix'] == 'endpoints' and raw_name and raw_name.endswith('.googleapis.com'): continue
-            if raw_name and result.points:
-                service_name = f"{source['prefix']}--{raw_name}"
-                val = result.points[0].value.double_value
-                if source['prefix'] == 'endpoints': 
-                    val *= 1000.0
-                metrics_by_service[service_name]["p95_ms"] = val
 
     # Format for BigQuery
     metrics_data = []
@@ -210,8 +206,8 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
             "error_5xx_requests": agg["error_5xx_requests"],
             "error_4xx_requests": agg["error_4xx_requests"],
             "total_errors": agg["error_5xx_requests"] + agg["error_4xx_requests"],
-            "latency_p50_ms": round(agg["p50_ms"], 2) if agg["p50_ms"] else None,
-            "latency_p95_ms": round(agg["p95_ms"], 2) if agg["p95_ms"] else None
+            "latency_p50_ms": round(agg["p50_ms"], 2) if agg["p50_ms"] is not None else None,
+            "latency_p95_ms": round(agg["p95_ms"], 2) if agg["p95_ms"] is not None else None
         })
 
     if metrics_data:

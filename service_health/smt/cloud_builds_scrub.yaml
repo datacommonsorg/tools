@@ -11,7 +11,18 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Message transform for cloud-builds-bq-sub; see cloud_builds_scrub.js.
+# Pub/Sub single message transform attached to cloud-builds-bq-sub. This file
+# is the single source of truth; apply it with:
+#   gcloud pubsub subscriptions update cloud-builds-bq-sub --project datcom-ci \
+#     --message-transforms-file=smt/cloud_builds_scrub.yaml
+#
+# Cloud Build publishes the full Build resource, including trigger
+# `substitutions`, which can carry plaintext secrets. scrub() empties
+# `substitutions` and masks Google API keys before the message is written to
+# oncall_health.cloud_builds_raw. Text replacement (not JSON re-serialization)
+# keeps every other byte unchanged, and pairs are comma-separated so matching
+# stays linear. It never drops a message. Applied out of band until the Google
+# provider supports message_transforms.
 - javascriptUdf:
     functionName: scrub
     code: |

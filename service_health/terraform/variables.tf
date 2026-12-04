@@ -29,18 +29,6 @@ variable "spoke_project_ids" {
   default     = []
 }
 
-variable "organization_id" {
-  description = "Organization ID for the aggregated log sink (leave empty if using folder_id)"
-  type        = string
-  default     = ""
-}
-
-variable "folder_id" {
-  description = "Folder ID for the aggregated log sink (leave empty if using organization_id)"
-  type        = string
-  default     = ""
-}
-
 variable "observability_sheet_url" {
   description = "The Google Sheets URL for the Category 3 Observability survey answers"
   type        = string

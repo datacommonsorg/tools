@@ -133,8 +133,8 @@ def backfill(start_days_ago: int = 1, end_days_ago: int = 51) -> None:
                 "error_5xx_requests": agg["error_5xx_requests"],
                 "error_4xx_requests": agg["error_4xx_requests"],
                 "total_errors": agg["error_5xx_requests"] + agg["error_4xx_requests"],
-                "latency_p50_ms": round(agg["p50_ms"], 2) if agg["p50_ms"] else None,
-                "latency_p95_ms": round(agg["p95_ms"], 2) if agg["p95_ms"] else None
+                "latency_p50_ms": round(agg["p50_ms"], 2) if agg["p50_ms"] is not None else None,
+                "latency_p95_ms": round(agg["p95_ms"], 2) if agg["p95_ms"] is not None else None
             })
 
         if metrics_data:

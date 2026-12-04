@@ -12,7 +12,14 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
-WITH base_metrics AS (
+-- One row per service: service_performance_scores has one row per
+-- (target_date, service), which would otherwise multiply deployment counts.
+WITH services AS (
+  SELECT DISTINCT service_name, archetype
+  FROM `${hub_project_id}.${dataset_id}.service_performance_scores`
+),
+
+base_metrics AS (
   SELECT
     r.service_name,
     r.archetype,
@@ -36,7 +43,7 @@ WITH base_metrics AS (
     -- Cold Start Fix: The denominator scales linearly from 1 (March 2026) up to 6 months max
     GREATEST(1, LEAST(6, DATE_DIFF(CURRENT_DATE(), DATE '2026-03-01', MONTH) + 1)) AS valid_months_denominator
 
-  FROM `${hub_project_id}.${dataset_id}.service_performance_scores` r
+  FROM services r
   LEFT JOIN `${hub_project_id}.${dataset_id}.deployment_events_raw` d
     ON r.service_name = d.service_name
     AND DATE(d.publish_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL 6 MONTH)
@@ -66,7 +73,7 @@ SELECT
   IF(
     days_since_last_deploy > 30, 
     0.0, 
-    (months_deployed_in_window / valid_months_denominator) * 100.0
+    LEAST(100.0, (months_deployed_in_window / valid_months_denominator) * 100.0)
   ) AS cadence_score,
 
   -- Component Parts (Placeholders default to 0% to highlight missing integrations)
@@ -78,11 +85,11 @@ SELECT
   IF(
     REGEXP_CONTAINS(archetype, r"(?i)async|pipeline|cron|ingest"),
     (((raw_delivery_success + IF(total_rollbacks_30d = 0, 100.0, IF(total_rollbacks_30d = 1, 50.0, 0.0))) / 2.0) * 0.3) + 
-    (IF(days_since_last_deploy > 30, 0.0, (months_deployed_in_window / valid_months_denominator) * 100.0) * 0.4) + 
+    (IF(days_since_last_deploy > 30, 0.0, LEAST(100.0, (months_deployed_in_window / valid_months_denominator) * 100.0)) * 0.4) + 
     (0.0 * 0.3),
     
     (((raw_delivery_success + IF(total_rollbacks_30d = 0, 100.0, IF(total_rollbacks_30d = 1, 50.0, 0.0))) / 2.0) * 0.3) + 
-    (IF(days_since_last_deploy > 30, 0.0, (months_deployed_in_window / valid_months_denominator) * 100.0) * 0.3) + 
+    (IF(days_since_last_deploy > 30, 0.0, LEAST(100.0, (months_deployed_in_window / valid_months_denominator) * 100.0)) * 0.3) + 
     (0.0 * 0.3) + 
     (0.0 * 0.1)
   ) AS pipeline_score

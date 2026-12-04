@@ -45,7 +45,7 @@ resource "google_bigquery_table_iam_member" "pubsub_cloud_deploy_writer" {
 }
 
 # 4c. Native Subscriptions pulling system topics
-# NOTE: a message transform (../smt/cloud_builds_scrub.js) that strips build
+# NOTE: a message transform (../smt/cloud_builds_scrub.yaml) that strips build
 # `substitutions` is attached to this subscription out of band, because the
 # pinned provider (~> 5.0) has no message_transforms support. Terraform does
 # not manage or revert it. Move it here after a provider upgrade.

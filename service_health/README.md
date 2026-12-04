@@ -25,10 +25,10 @@ All resources live in the hub project `datcom-ci` (region `us-central1`).
 | BigQuery dataset | [oncall_health][dataset] |
 
 [dashboard]: https://datastudio.google.com/reporting/4b0aa3be-1e0a-4515-88c0-2f4dc01c40bc
-[image]: https://pantheon.corp.google.com/artifacts/docker/datcom-ci/us-central1/gcf-artifacts/datcom--ci__us--central1__datacommons--health--ingest--v2?project=datcom-ci
-[function]: https://pantheon.corp.google.com/functions/details/us-central1/datacommons-health-ingest-v2?project=datcom-ci
-[scheduler]: https://pantheon.corp.google.com/cloudscheduler/jobs/edit/us-central1/daily-metrics-ingestion?project=datcom-ci
-[dataset]: https://pantheon.corp.google.com/bigquery?project=datcom-ci&ws=!1m4!1m3!3m2!1sdatcom-ci!2soncall_health
+[image]: https://console.cloud.google.com/artifacts/docker/datcom-ci/us-central1/gcf-artifacts/datcom--ci__us--central1__datacommons--health--ingest--v2?project=datcom-ci
+[function]: https://console.cloud.google.com/functions/details/us-central1/datacommons-health-ingest-v2?project=datcom-ci
+[scheduler]: https://console.cloud.google.com/cloudscheduler/jobs/edit/us-central1/daily-metrics-ingestion?project=datcom-ci
+[dataset]: https://console.cloud.google.com/bigquery?project=datcom-ci&ws=!1m4!1m3!3m2!1sdatcom-ci!2soncall_health
 
 Dashboard access is controlled by the report's sharing settings; its BigQuery
 data source runs on the report owner's credentials.
@@ -86,7 +86,7 @@ metrics across environments.
 | `terraform/environments/` | Per-environment backend config and tfvars |
 | `ingestion/` | Function source; zipped and deployed as-is |
 | `sql/` | View definitions, templated by Terraform |
-| `smt/` | Pub/Sub transform that scrubs build events (applied out of band) |
+| `smt/` | Pub/Sub transform that scrubs build events (applied with gcloud) |
 | `tools/backfill.py` | One-off backfill of `raw_metrics` |
 
 ## Security posture
@@ -116,7 +116,7 @@ login`, and object access to the state bucket.
 State lives in a dedicated bucket, `gs://datcom-ci-service-health-tfstate`
 (prefix `service-health/ci-prod`). It has uniform bucket-level access,
 enforced public access prevention, object versioning (20 noncurrent versions
-kept), and 7-day soft delete. Only `datcom-core@google.com` and named owners
+kept), and 7-day soft delete. Only the Data Commons core team group and named owners
 have object access; project viewers and editors do not. Ask an owner for
 `roles/storage.objectAdmin` on the bucket if you need to plan or apply.
 
