@@ -68,12 +68,12 @@ afterEach(() => {
 });
 
 describe('UnavailableView', () => {
-  it('renders the headline, tagline, and configured message in a note', () => {
+  it('renders the headline, tagline, and configured message in a region', () => {
     // Test: Chat disabled with a custom message and custom branding.
     // Situation: #instance-config sets a headline and tagline, and
     //   #runtime-config disables chat with a custom message.
     // Expectation: The heading and tagline render, and the message renders
-    //   inside the `note`.
+    //   inside the region.
     writeSlot('instance-config', {
       headline: 'Acme explorer',
       tagline: 'powered by Acme',
@@ -88,7 +88,7 @@ describe('UnavailableView', () => {
     );
     expect(screen.getByText('powered by Acme')).toBeTruthy();
     expect(
-      within(screen.getByRole('note')).getByText(
+      within(screen.getByRole('region')).getByText(
         'Chat is paused for maintenance.',
       ),
     ).toBeTruthy();
@@ -97,11 +97,12 @@ describe('UnavailableView', () => {
   it('names the note with its default title heading when none is configured', () => {
     // Test: Default title of the unavailable note.
     // Situation: The view renders with the default configuration.
-    // Expectation: The note is named by a level-2 heading holding the default
-    //   title.
+    // Expectation: The note is a region, not a dialog, named by a level-2
+    //   heading holding the default title.
     render(<UnavailableView />);
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(
-      screen.getByRole('note', { name: DEFAULT_UNAVAILABLE_TITLE }),
+      screen.getByRole('region', { name: DEFAULT_UNAVAILABLE_TITLE }),
     ).toBeTruthy();
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(
       DEFAULT_UNAVAILABLE_TITLE,
@@ -119,7 +120,7 @@ describe('UnavailableView', () => {
     });
     render(<UnavailableView />);
     expect(
-      screen.getByRole('note', { name: 'Scheduled maintenance' }),
+      screen.getByRole('region', { name: 'Scheduled maintenance' }),
     ).toBeTruthy();
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(
       'Scheduled maintenance',
@@ -133,7 +134,7 @@ describe('UnavailableView', () => {
     //   renders as a same-tab link to Data Commons.
     writeSlot('runtime-config', { enable_chat: false });
     render(<UnavailableView />);
-    const note = screen.getByRole('note');
+    const note = screen.getByRole('region');
     expect(note.querySelector('p')?.textContent).toBe(DEFAULT_MESSAGE_TEXT);
     const link = within(note).getByRole('link', {
       name: 'tools in Data Commons',
@@ -150,7 +151,7 @@ describe('UnavailableView', () => {
     writeSlot('instance-config', { tagline: '' });
     const { container } = render(<UnavailableView />);
     expect(container.querySelector('p')).toBeNull();
-    expect(screen.getByRole('note').querySelector('p')?.textContent).toBe(
+    expect(screen.getByRole('region').querySelector('p')?.textContent).toBe(
       DEFAULT_MESSAGE_TEXT,
     );
   });
@@ -172,7 +173,7 @@ describe('UnavailableView', () => {
     vi.mocked(useReducedMotion).mockReturnValue(true);
     render(<UnavailableView />);
     expect(screen.getByRole('heading', { level: 1 }).style.opacity).toBe('');
-    expect(screen.getByRole('note').querySelector('p')?.textContent).toBe(
+    expect(screen.getByRole('region').querySelector('p')?.textContent).toBe(
       DEFAULT_MESSAGE_TEXT,
     );
   });
@@ -185,7 +186,7 @@ describe('UnavailableView', () => {
     vi.mocked(useReducedMotion).mockReturnValue(false);
     render(<UnavailableView />);
     expect(screen.getByRole('heading', { level: 1 }).style.opacity).toBe('0');
-    expect(screen.getByRole('note').querySelector('p')?.textContent).toBe(
+    expect(screen.getByRole('region').querySelector('p')?.textContent).toBe(
       DEFAULT_MESSAGE_TEXT,
     );
   });

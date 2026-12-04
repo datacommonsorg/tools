@@ -18,7 +18,7 @@
  * @fileoverview Tests for Modal.
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '@/src/components/modal';
 
@@ -32,11 +32,13 @@ describe('Modal', () => {
   it('opens and closes with the open prop', () => {
     // Test: Controlled open state.
     // Situation: The modal renders closed, then open, then closed again.
-    // Expectation: The native dialog's `open` follows the prop, and the
-    //   dialog is named by its labelling element.
+    // Expectation: The native dialog's `open` follows the prop, the dialog
+    //   is named by its labelling element, and opening focuses the dialog
+    //   itself rather than its first control.
     const renderModal = (open: boolean) => (
-      <Modal open={open} aria-labelledby="title">
+      <Modal open={open} onClose={vi.fn()} aria-labelledby="title">
         <h2 id="title">Title</h2>
+        <button type="button">Action</button>
       </Modal>
     );
     const { rerender } = render(renderModal(false));
@@ -45,6 +47,7 @@ describe('Modal', () => {
     rerender(renderModal(true));
     expect(getDialog().open).toBe(true);
     expect(screen.getByRole('dialog', { name: 'Title' })).toBe(getDialog());
+    expect(document.activeElement).toBe(getDialog());
 
     rerender(renderModal(false));
     expect(getDialog().open).toBe(false);
@@ -84,23 +87,22 @@ describe('Modal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('cannot be dismissed without onClose', () => {
-    // Test: Modal with no onClose.
-    // Situation: Escape fires `cancel` on the open dialog.
-    // Expectation: Light dismiss is disabled and `cancel` is prevented, so
-    //   the dialog stays open.
+  it('sets the native closedby from closedBy', () => {
+    // Test: Modal that Escape closes but a backdrop click does not.
+    // Situation: The modal is open with `closedBy="closerequest"`.
+    // Expectation: The native `closedby` is `closerequest`, so the browser
+    //   closes it on Escape only.
     render(
-      <Modal open aria-labelledby="title">
+      <Modal
+        open
+        closedBy="closerequest"
+        onClose={vi.fn()}
+        aria-labelledby="title"
+      >
         <h2 id="title">Title</h2>
       </Modal>,
     );
-    const dialog = getDialog();
-    expect(dialog.getAttribute('closedby')).toBe('none');
-
-    const cancel = new Event('cancel', { cancelable: true });
-    fireEvent(dialog, cancel);
-    expect(cancel.defaultPrevented).toBe(true);
-    expect(dialog.open).toBe(true);
+    expect(getDialog().getAttribute('closedby')).toBe('closerequest');
   });
 
   it('uses the widest width unless one is given', () => {
@@ -108,18 +110,18 @@ describe('Modal', () => {
     // Situation: One modal uses the default width, another sets its own.
     // Expectation: The default is `max-w-198`; a given width replaces it.
     const { rerender } = render(
-      <Modal open aria-labelledby="title">
+      <Modal open onClose={vi.fn()} aria-labelledby="title">
         <h2 id="title">Title</h2>
       </Modal>,
     );
     expect(getDialog().classList.contains('max-w-198')).toBe(true);
 
     rerender(
-      <Modal open aria-labelledby="title" width="max-w-2xl">
+      <Modal open onClose={vi.fn()} aria-labelledby="title" width="max-w-160">
         <h2 id="title">Title</h2>
       </Modal>,
     );
-    expect(getDialog().classList.contains('max-w-2xl')).toBe(true);
+    expect(getDialog().classList.contains('max-w-160')).toBe(true);
     expect(getDialog().classList.contains('max-w-198')).toBe(false);
   });
 });

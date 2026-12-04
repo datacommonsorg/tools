@@ -67,9 +67,16 @@ styles.
 
 - **Render a modal with `Modal`** from `src/components/modal.tsx`, a native
   `<dialog>` opened with `showModal()`. The browser supplies the focus trap,
-  Escape, the backdrop, and focus return; do not hand-roll them. Omit
-  `onClose` for a modal that cannot be dismissed. The card defaults to the
-  widest modal width; pass `width` to change it.
+  Escape, the backdrop, and focus return; do not hand-roll them. `closedBy`
+  sets how the user can close it, as the native attribute does: `any` (the
+  default) on Escape or a backdrop click, and `closerequest` on Escape only;
+  `onClose` reports the close. The card defaults to the widest modal width;
+  pass `width` to change it.
+- **A blocking message the user cannot close or answer is not a dialog.**
+  Render it as a `<section aria-labelledby>` over an `inert` page, with
+  `MODAL_CARD_CLASSES` for its card; `view_unavailable.tsx` is that case. A
+  native `<dialog>` allows no role but `alertdialog`, so it cannot carry the
+  `region` role.
 - **Fall back to a custom `role="dialog"`** only when content outside the
   dialog must stay interactive while it is open. `showModal()` makes the rest
   of the page inert, which blocks reCAPTCHA's challenge, appended to `<body>`;
