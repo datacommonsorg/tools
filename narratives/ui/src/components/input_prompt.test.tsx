@@ -194,4 +194,75 @@ describe('PromptInput', () => {
       vi.useRealTimers();
     }
   });
+
+  it('takes focus on mount and again when a stream ends', () => {
+    // Test: Prompt focus.
+    // Situation: The box mounts, a stream starts (disabling it, which drops
+    // focus to <body>), then the stream ends.
+    // Expectation: The textarea holds focus on mount and regains it after.
+    const props = {
+      value: '',
+      placeholder: 'Ask',
+      onValueChange: vi.fn(),
+      onSubmit: vi.fn(),
+    };
+    const view = render(<PromptInput {...props} />);
+    const textbox = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(textbox);
+    // Browsers blur a field as it is disabled; happy-dom does not, so blur first.
+    textbox.blur();
+    view.rerender(<PromptInput {...props} isStreaming />);
+    expect(document.activeElement).not.toBe(textbox);
+    view.rerender(<PromptInput {...props} />);
+    expect(document.activeElement).toBe(textbox);
+  });
+
+  it('leaves focus alone when the user has moved elsewhere', () => {
+    // Test: No focus stealing.
+    // Situation: During a stream the user focuses a control outside the box.
+    // Expectation: The stream ending does not pull focus back to the box.
+    const props = {
+      value: '',
+      placeholder: 'Ask',
+      onValueChange: vi.fn(),
+      onSubmit: vi.fn(),
+    };
+    const view = render(
+      <>
+        <button type="button">Elsewhere</button>
+        <PromptInput {...props} isStreaming />
+      </>,
+    );
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    elsewhere.focus();
+    view.rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <PromptInput {...props} />
+      </>,
+    );
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('does not take focus on touch-first devices', () => {
+    // Test: Touch skip.
+    // Situation: The box mounts on a coarse-pointer device.
+    // Expectation: No focus, so the on-screen keyboard does not open unasked.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('pointer: coarse'),
+    }));
+    try {
+      render(
+        <PromptInput
+          value=""
+          placeholder="Ask"
+          onValueChange={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(document.activeElement).not.toBe(screen.getByRole('textbox'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

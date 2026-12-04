@@ -24,7 +24,7 @@
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { SendIcon } from '@/src/components/icons';
 import { Tooltip } from '@/src/components/tooltip';
-import { REDUCED_MOTION_QUERY } from '@/src/config/motion';
+import { REDUCED_MOTION_QUERY, TOUCH_QUERY } from '@/src/config/motion';
 import { useTextareaAutosize } from '@/src/hooks/use_textarea_autosize';
 
 /** Streaming placeholder: a raised `⋅` walks across the last two dots. */
@@ -58,8 +58,23 @@ export function PromptInput({
   onStop,
   textareaRef: externalTextareaRef,
 }: PromptInputProps) {
+  const formRef = useRef<HTMLFormElement>(null);
   const ownTextareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = externalTextareaRef ?? ownTextareaRef;
+  // Keep the caret in the box, ready to type: on mount, and when a stream
+  // ends, since the textarea is disabled while streaming and that drops its
+  // focus to <body>. Only while focus is on <body> or still in this form (the
+  // stop button), so it never pulls focus from a dialog or control the user
+  // has moved to. Skipped on touch; see TOUCH_QUERY.
+  useEffect(() => {
+    if (isStreaming || window.matchMedia(TOUCH_QUERY).matches) return;
+    const active = document.activeElement;
+    const focusUnmoved =
+      active === null ||
+      active === document.body ||
+      formRef.current?.contains(active);
+    if (focusUnmoved) textareaRef.current?.focus({ preventScroll: true });
+  }, [isStreaming, textareaRef]);
   const { isExpanded, isScrolling } = useTextareaAutosize(textareaRef, value);
   // The placeholder is a pseudo-element CSS cannot animate per character, so
   // a timer steps through the frames; under reduced motion it holds at the
@@ -87,6 +102,7 @@ export function PromptInput({
 
   return (
     <form
+      ref={formRef}
       onSubmit={(e) => {
         e.preventDefault();
         submit();

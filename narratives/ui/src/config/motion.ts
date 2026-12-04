@@ -53,6 +53,12 @@ export const INTRO_FADE_UP_VARIANTS: Variants = {
 /** Media query for the user's reduced-motion preference. */
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
+/**
+ * Media query for touch-first devices, where focusing a text field opens the
+ * on-screen keyboard; code that moves focus into a field unasked skips them.
+ */
+export const TOUCH_QUERY = '(pointer: coarse)';
+
 /** Duration of the reasoning body's expand and collapse transition. */
 export const REASONING_COLLAPSE_MS = 200;
 
