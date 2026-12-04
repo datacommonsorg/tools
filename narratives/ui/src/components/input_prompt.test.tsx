@@ -199,7 +199,8 @@ describe('PromptInput', () => {
     // Test: Prompt focus.
     // Situation: The box mounts, a stream starts (disabling it, which drops
     // focus to <body>), then the stream ends.
-    // Expectation: The textarea holds focus on mount and regains it after.
+    // Expectation: The textarea holds focus on mount and regains it after,
+    // without scrolling, so the pinned question stays in place.
     const props = {
       value: '',
       placeholder: 'Ask',
@@ -213,8 +214,10 @@ describe('PromptInput', () => {
     textbox.blur();
     view.rerender(<PromptInput {...props} isStreaming />);
     expect(document.activeElement).not.toBe(textbox);
+    const focus = vi.spyOn(textbox, 'focus');
     view.rerender(<PromptInput {...props} />);
     expect(document.activeElement).toBe(textbox);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   it('leaves focus alone when the user has moved elsewhere', () => {

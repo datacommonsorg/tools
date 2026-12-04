@@ -65,14 +65,21 @@ export function PromptInput({
   // focus in most browsers), unless focus has left <body> and this form or
   // text is selected, which focusing would clear. Skipped on touch.
   useEffect(() => {
-    if (isStreaming || window.matchMedia(TOUCH_QUERY).matches) return;
-    if (window.getSelection()?.isCollapsed === false) return;
+    if (isStreaming || window.matchMedia(TOUCH_QUERY).matches) {
+      return;
+    }
+    if (window.getSelection()?.isCollapsed === false) {
+      return;
+    }
     const active = document.activeElement;
-    const focusUnmoved =
+    const isFocusUnmoved =
       active === null ||
       active === document.body ||
+      active === document.documentElement ||
       formRef.current?.contains(active);
-    if (focusUnmoved) textareaRef.current?.focus({ preventScroll: true });
+    if (isFocusUnmoved) {
+      textareaRef.current?.focus({ preventScroll: true });
+    }
   }, [isStreaming, textareaRef]);
   const { isExpanded, isScrolling } = useTextareaAutosize(textareaRef, value);
   // The placeholder is a pseudo-element CSS cannot animate per character, so
