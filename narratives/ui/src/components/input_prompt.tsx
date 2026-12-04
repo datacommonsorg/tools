@@ -61,13 +61,12 @@ export function PromptInput({
   const formRef = useRef<HTMLFormElement>(null);
   const ownTextareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = externalTextareaRef ?? ownTextareaRef;
-  // Keep the caret in the box, ready to type: on mount, and when a stream
-  // ends, since the textarea is disabled while streaming and that drops its
-  // focus to <body>. Only while focus is on <body> or still in this form (the
-  // stop button), so it never pulls focus from a dialog or control the user
-  // has moved to. Skipped on touch; see TOUCH_QUERY.
+  // Focuses the textarea on mount and when a stream ends (disabling it drops
+  // focus in most browsers), unless focus has left <body> and this form or
+  // text is selected, which focusing would clear. Skipped on touch.
   useEffect(() => {
     if (isStreaming || window.matchMedia(TOUCH_QUERY).matches) return;
+    if (window.getSelection()?.isCollapsed === false) return;
     const active = document.activeElement;
     const focusUnmoved =
       active === null ||

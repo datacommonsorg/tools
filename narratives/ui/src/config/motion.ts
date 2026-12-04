@@ -16,7 +16,7 @@
 
 /**
  * @fileoverview Shared motion and scroll tokens for animations and scripted
- * scrolling.
+ * scrolling, and the media queries that gate motion and scripted focus.
  */
 
 import type { Variants } from 'motion/react';
@@ -55,7 +55,8 @@ export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 /**
  * Media query for touch-first devices, where focusing a text field opens the
- * on-screen keyboard; code that moves focus into a field unasked skips them.
+ * on-screen keyboard. Code that moves focus into a field automatically skips
+ * these devices.
  */
 export const TOUCH_QUERY = '(pointer: coarse)';
 

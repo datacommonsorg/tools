@@ -41,7 +41,8 @@ interface ToastProps {
    * the user lands back on the next action rather than on `<body>`. Only when
    * focus has not moved on: it must still be where it was when the toast
    * appeared, on `<body>`, or inside the toast — never pulled out of a dialog
-   * or field the user has since moved to. Skipped on touch-first devices; see
+   * or field the user has since moved to. Skipped on touch-first devices, where
+   * it would open the keyboard after a toast the user may not have touched; see
    * {@link TOUCH_QUERY}.
    */
   returnFocusRef?: RefObject<HTMLElement | null>;

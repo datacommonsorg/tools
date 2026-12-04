@@ -265,4 +265,51 @@ describe('PromptInput', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('takes focus back from the stop button when a stream ends', () => {
+    // Test: Stop control.
+    // Situation: The user presses Stop, so focus sits on the button, which
+    // turns into a disabled Submit once the stream ends.
+    // Expectation: The textarea takes focus rather than the dead button.
+    const props = {
+      value: '',
+      placeholder: 'Ask',
+      onValueChange: vi.fn(),
+      onSubmit: vi.fn(),
+    };
+    const view = render(<PromptInput {...props} isStreaming />);
+    screen.getByRole('button', { name: 'Stop Response' }).focus();
+    view.rerender(<PromptInput {...props} />);
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
+  it('keeps a text selection when a stream ends', () => {
+    // Test: Selection kept.
+    // Situation: During a stream the user selects text outside the box.
+    // Expectation: The box does not take focus, which would clear it.
+    const props = {
+      value: '',
+      placeholder: 'Ask',
+      onValueChange: vi.fn(),
+      onSubmit: vi.fn(),
+    };
+    const view = render(
+      <>
+        <p>Answer text</p>
+        <PromptInput {...props} isStreaming />
+      </>,
+    );
+    window.getSelection()?.selectAllChildren(screen.getByText('Answer text'));
+    try {
+      view.rerender(
+        <>
+          <p>Answer text</p>
+          <PromptInput {...props} />
+        </>,
+      );
+      expect(document.activeElement).not.toBe(screen.getByRole('textbox'));
+    } finally {
+      window.getSelection()?.removeAllRanges();
+    }
+  });
 });
