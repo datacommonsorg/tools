@@ -16,7 +16,7 @@
 
 /**
  * @fileoverview Shared motion and scroll tokens for animations and scripted
- * scrolling.
+ * scrolling, and the media queries that gate motion and scripted focus.
  */
 
 import type { Variants } from 'motion/react';
@@ -52,6 +52,13 @@ export const INTRO_FADE_UP_VARIANTS: Variants = {
 
 /** Media query for the user's reduced-motion preference. */
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/**
+ * Media query for touch-first devices, where focusing a text field opens the
+ * on-screen keyboard. Code that moves focus into a field automatically skips
+ * these devices.
+ */
+export const TOUCH_QUERY = '(pointer: coarse)';
 
 /** Duration of the reasoning body's expand and collapse transition. */
 export const REASONING_COLLAPSE_MS = 200;

@@ -22,6 +22,7 @@ import { X } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { TOUCH_QUERY } from '@/src/config/motion';
 
 /** How long the snackbar stays up when left alone. */
 export const VISIBLE_MS = 4000;
@@ -32,12 +33,6 @@ export const RESUME_MS = 1000;
 /** Duration of `--animate-exit` in index.css; toast.test.tsx checks they match. */
 export const EXIT_MS = 200;
 
-/**
- * Touch-first devices skip the focus return: focusing a text field there opens
- * the on-screen keyboard, unasked, after a toast the user may not have touched.
- */
-const TOUCH_QUERY = '(pointer: coarse)';
-
 interface ToastProps {
   message: string;
   onDismiss: () => void;
@@ -46,7 +41,8 @@ interface ToastProps {
    * the user lands back on the next action rather than on `<body>`. Only when
    * focus has not moved on: it must still be where it was when the toast
    * appeared, on `<body>`, or inside the toast — never pulled out of a dialog
-   * or field the user has since moved to. Skipped on touch-first devices; see
+   * or field the user has since moved to. Skipped on touch-first devices, where
+   * it would open the keyboard after a toast the user may not have touched; see
    * {@link TOUCH_QUERY}.
    */
   returnFocusRef?: RefObject<HTMLElement | null>;
