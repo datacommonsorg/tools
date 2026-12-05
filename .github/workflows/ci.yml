@@ -34,6 +34,7 @@ jobs:
     outputs:
       dataweaver: ${{ steps.filter.outputs.dataweaver }}
       narratives: ${{ steps.filter.outputs.narratives }}
+      service_health: ${{ steps.filter.outputs.service_health }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -51,6 +52,10 @@ jobs:
               - 'narratives/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/narratives_ci.yml'
+            service_health:
+              - 'service_health/**'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/service_health_ci.yml'
 
   dataweaver:
     name: Data Weaver
@@ -64,12 +69,19 @@ jobs:
     if: needs.detect-changes.outputs.narratives == 'true'
     uses: ./.github/workflows/narratives_ci.yml
 
+  service_health:
+    name: Service Health
+    needs: detect-changes
+    if: needs.detect-changes.outputs.service_health == 'true'
+    uses: ./.github/workflows/service_health_ci.yml
+
   ci-final-status:
     name: CI Final Status
     needs:
       - detect-changes
       - dataweaver
       - narratives
+      - service_health
     if: always()
     runs-on: ubuntu-latest
     steps:
