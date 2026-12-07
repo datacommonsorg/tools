@@ -96,6 +96,9 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
         }
     ]
 
+    # Counts Monitoring queries that completed; if none did (e.g. broken IAM or
+    # an API outage) the run fails instead of reporting success with no data.
+    queries_ok = 0
     for source in METRIC_SOURCES:
         # A. Fetch Request Counts
         count_aggregation = monitoring_v3.Aggregation(
@@ -131,6 +134,7 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                         metrics_by_service[service_name]["error_5xx_requests"] += val
                     elif str(response_class).startswith("4"):
                         metrics_by_service[service_name]["error_4xx_requests"] += val
+            queries_ok += 1
         except Exception as e:
             logger.warning("Skipping %s due to error: %s", source['counts'], e)
 
@@ -159,6 +163,7 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                     if source['prefix'] == 'endpoints': 
                         val *= 1000.0
                     metrics_by_service[service_name]["p50_ms"] = val
+            queries_ok += 1
         except Exception as e:
             logger.warning("Skipping P50 %s due to error: %s", source['latency'], e)
 
@@ -187,8 +192,13 @@ def fetch_and_write_metrics(request: flask.Request | None) -> tuple[str, int]:
                     if source['prefix'] == 'endpoints': 
                         val *= 1000.0
                     metrics_by_service[service_name]["p95_ms"] = val
+            queries_ok += 1
         except Exception as e:
             logger.warning("Skipping P95 %s due to error: %s", source['latency'], e)
+
+    if queries_ok == 0:
+        logger.error("All Cloud Monitoring queries failed; nothing ingested.")
+        return "All Cloud Monitoring queries failed", 500
 
     # Format for BigQuery
     metrics_data = []

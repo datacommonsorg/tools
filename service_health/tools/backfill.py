@@ -149,5 +149,5 @@ def backfill(start_days_ago: int = 1, end_days_ago: int = 51) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    # Query specific date range (1 day ago to 42 days ago)
+    # Query specific date range (2 days ago to 42 days ago)
     backfill(2, 42)

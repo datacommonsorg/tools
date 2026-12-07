@@ -20,6 +20,7 @@ SELECT
   REPLACE(JSON_EXTRACT_SCALAR(data, '$.tags[0]'), '::', '--') AS service_name,
   `${hub_project_id}.${dataset_id}.get_environment`(REPLACE(JSON_EXTRACT_SCALAR(data, '$.tags[0]'), '::', '--')) AS environment,
   FALSE AS is_rollback,
+  CAST(NULL AS STRING) AS release_id,
   CASE 
     WHEN JSON_EXTRACT_SCALAR(data, '$.status') IN ('FAILURE', 'TIMEOUT') THEN 'Failure'
     ELSE 'Success'
@@ -43,9 +44,11 @@ SELECT
   -- Inject Environment mapping explicitly for Looker Studio Page Filtering
   `${hub_project_id}.${dataset_id}.get_environment`(service_name) AS environment,
   IF(JSON_EXTRACT_SCALAR(attributes, '$.RollbackOfRollout') IS NOT NULL, TRUE, FALSE) AS is_rollback,
+  -- Same release across targets (e.g. prod-central + prod-west) shares this id.
+  JSON_EXTRACT_SCALAR(attributes, '$.ReleaseId') AS release_id,
   CASE 
     WHEN JSON_EXTRACT_SCALAR(attributes, '$.RollbackOfRollout') IS NOT NULL THEN 'Rollback'
-    WHEN UPPER(JSON_EXTRACT_SCALAR(attributes, '$.Action')) = 'FAILED' THEN 'Failure'
+    WHEN UPPER(JSON_EXTRACT_SCALAR(attributes, '$.Action')) = 'FAILURE' THEN 'Failure'
     ELSE 'Success'
   END AS event_category
 
@@ -65,4 +68,5 @@ UNNEST(
   END
 ) AS service_name
 WHERE JSON_EXTRACT_SCALAR(attributes, '$.ResourceType') = 'Rollout'
-  AND UPPER(JSON_EXTRACT_SCALAR(attributes, '$.Action')) IN ('SUCCEED', 'FAILED')
+  -- Cloud Deploy notifications use Action = 'Succeed' / 'Failure'.
+  AND UPPER(JSON_EXTRACT_SCALAR(attributes, '$.Action')) IN ('SUCCEED', 'FAILURE')

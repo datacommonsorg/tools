@@ -29,3 +29,12 @@ spoke_project_ids = [
 
 # Category 3 observability survey (BigQuery external table source).
 observability_sheet_url = "https://docs.google.com/spreadsheets/d/1ucJhJbpjbGEW6i_WQF4qYUAudMkNH-Xm2MfuIciWEnc"
+
+# Terraform operators with object access to the function source bucket.
+function_code_object_admins = [
+  "group:datcom-core@google.com",
+  "user:gmechali@google.com",
+]
+
+# Named owners on the oncall_health dataset (in addition to project owners).
+dataset_owner_users = ["gmechali@google.com"]

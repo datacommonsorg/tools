@@ -34,3 +34,15 @@ variable "observability_sheet_url" {
   type        = string
   default     = ""
 }
+
+variable "function_code_object_admins" {
+  description = "IAM members granted roles/storage.objectAdmin on the function source bucket (Terraform operators)"
+  type        = list(string)
+  default     = []
+}
+
+variable "dataset_owner_users" {
+  description = "Users granted OWNER on the oncall_health dataset in addition to project owners"
+  type        = list(string)
+  default     = []
+}

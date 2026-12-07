@@ -21,6 +21,21 @@ resource "google_bigquery_dataset" "health_metrics" {
 
   # Hardened 2026-12-03: refuse to destroy a non-empty dataset
   delete_contents_on_destroy = false
+
+  # Dataset ACL (authoritative): project owners plus named owners only. Writers
+  # are granted per table (see ingest_sa.tf and pubsub_and_logging.tf).
+  access {
+    role          = "OWNER"
+    special_group = "projectOwners"
+  }
+
+  dynamic "access" {
+    for_each = toset(var.dataset_owner_users)
+    content {
+      role          = "OWNER"
+      user_by_email = access.value
+    }
+  }
 }
 
 # Define the Raw Metrics Table schema

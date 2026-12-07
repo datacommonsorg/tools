@@ -35,7 +35,7 @@ resource "google_storage_bucket" "function_code" {
 # Default projectViewer/projectEditor bucket bindings were removed out of band
 # on 2026-12-03 so only owners can write here.
 resource "google_storage_bucket_iam_member" "function_code_object_admins" {
-  for_each = toset(["group:datcom-core@google.com", "user:gmechali@google.com"])
+  for_each = toset(var.function_code_object_admins)
   bucket   = google_storage_bucket.function_code.name
   role     = "roles/storage.objectAdmin"
   member   = each.value

@@ -1,1 +1,3 @@
 terraform/ingestion.zip
+terraform/tfplan
+terraform/*.tfplan
