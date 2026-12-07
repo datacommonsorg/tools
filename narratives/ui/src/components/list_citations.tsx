@@ -79,12 +79,12 @@ export function CitationsList({
 }: CitationsListProps) {
   if (!sources || sources.length === 0) return null;
 
-  // `my-6` adds to the answer card's flex gap, setting the citations apart
-  // from the answer above and the disclaimer below.
+  // `mt-6` adds to the answer card's flex gap, setting the citations apart
+  // from the answer above.
   return (
     <section
       aria-labelledby={`citations-heading-${turnIndex ?? 0}`}
-      className="my-6"
+      className="mt-6 mb-2"
     >
       <h2
         id={`citations-heading-${turnIndex ?? 0}`}

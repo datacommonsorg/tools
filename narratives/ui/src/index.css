@@ -162,8 +162,6 @@
   --color-on-surface: var(--theme-text, #1b1c1d);
   --color-on-surface-variant: var(--theme-text-muted, #444746);
   --color-muted: #575b5f;
-  /* Neutral 40: the color of the AI disclaimer under each answer. */
-  --color-ai-disclaimer: #5e5e5e;
   --color-subtle: #747775;
   /* Landing-view heading and the unavailable note's title. */
   --color-headline: var(--theme-headline, #303030);
