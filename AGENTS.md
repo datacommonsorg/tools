@@ -10,6 +10,7 @@ guide lives.
 |---|---|---|
 | `dataweaver/` | Next.js 16 / React 19 app (pnpm workspaces) | [`dataweaver/AGENTS.md`](dataweaver/AGENTS.md) |
 | `narratives/` | React + Vite SPA and Python server (pnpm workspace) | [`narratives/AGENTS.md`](narratives/AGENTS.md) |
+| `service_health/` | Terraform + Python Cloud Function for the Service Health scorecard | [`service_health/README.md`](service_health/README.md) |
 | `bigtable_automation/`, `gcf/` | Older standalone tools; no app guide | — |
 
 Each application manages its own developer workflows and toolchains. Refer to

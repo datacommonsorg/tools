@@ -12,3 +12,5 @@ dataweaver/ @beets @juliawu @miss-o-soup @nick-nlb
 # Narratives stand-alone app.
 narratives/ @beets @juliawu @miss-o-soup @nick-nlb
 
+# Service Health scorecard (Terraform + ingestion function).
+service_health/ @gmechali @datacommonsorg/owners
