@@ -64,4 +64,4 @@ export const TOUCH_QUERY = '(pointer: coarse)';
 export const REASONING_COLLAPSE_MS = 200;
 
 /** Gap between the sticky header and content scrolled up to meet it. */
-export const SCROLL_PIN_OFFSET_PX = 8;
+export const SCROLL_PIN_OFFSET_PX = 32;
