@@ -966,32 +966,6 @@ select:not(:disabled) {
   margin-bottom: 8px;
 }
 
-.dc-tooltip-rich-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  padding-top: 4px;
-}
-
-.dc-tooltip-rich-action-btn {
-  background: transparent;
-  border: none;
-  padding: 4px 8px;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.1px;
-  color: var(--color-theme-primary, #0b57d0);
-  cursor: pointer;
-  transition: background-color 150ms;
-}
-
-.dc-tooltip-rich-action-btn:hover {
-  background-color: var(--color-button-hover, #e1e5eb);
-}
-
 @keyframes dc-tooltip-in {
   from {
     opacity: 0;

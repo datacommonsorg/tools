@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { BUTTON_FILLED_CLASSES } from '@/src/components/button_classes';
 import {
   RECAPTCHA_MODAL_DESCRIPTION,
   RECAPTCHA_MODAL_EXPIRED_NOTE,
@@ -369,7 +370,7 @@ function RecaptchaCheckboxWidget({
         <button
           type="button"
           onClick={onRetry}
-          className="h-14 px-6 rounded-full text-body-large-emphasized bg-theme-primary text-on-theme-primary hover:opacity-90 transition-opacity"
+          className={BUTTON_FILLED_CLASSES}
         >
           {RETRY_LABEL}
         </button>

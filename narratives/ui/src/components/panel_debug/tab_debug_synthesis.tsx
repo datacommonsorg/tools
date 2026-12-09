@@ -33,6 +33,7 @@ import {
 } from '@/src/components/panel_debug/copy_debug';
 import {
   DEBUG_MONO_TEXT_CLASSES,
+  DEBUG_TEXT_BUTTON_CLASSES,
   DebugSection,
 } from '@/src/components/panel_debug/section_debug';
 import type {
@@ -140,7 +141,7 @@ const SynthesisSection = ({
               type="button"
               aria-expanded={isExpanded}
               onClick={() => setIsExpanded((prev) => !prev)}
-              className="min-h-11 inline-flex items-center text-label-large text-theme-primary"
+              className={DEBUG_TEXT_BUTTON_CLASSES}
             >
               {formatToggleFullTextLabel(isExpanded, targetName)}
             </button>
@@ -148,7 +149,7 @@ const SynthesisSection = ({
           <button
             type="button"
             onClick={handleCopy}
-            className="min-h-11 inline-flex items-center text-label-large text-theme-primary"
+            className={DEBUG_TEXT_BUTTON_CLASSES}
           >
             {formatCopyFullTextLabel(targetName)}
           </button>

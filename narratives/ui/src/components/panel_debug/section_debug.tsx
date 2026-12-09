@@ -29,6 +29,10 @@ import type { ReactNode } from 'react';
  */
 export const DEBUG_MONO_TEXT_CLASSES = 'text-body-medium font-mono!';
 
+/** Classes for the panel's text-only toggle and copy buttons. */
+export const DEBUG_TEXT_BUTTON_CLASSES =
+  'min-h-11 inline-flex items-center text-label-large text-theme-primary';
+
 interface DebugSectionProps {
   label: string;
   children: ReactNode;

@@ -150,7 +150,7 @@ export function Toast({ message, onDismiss, returnFocusRef }: ToastProps) {
         type="button"
         aria-label="Close"
         onClick={() => setIsLeaving(true)}
-        className="ml-auto -mr-3 -my-1.5 w-11 h-11 shrink-0 flex items-center justify-center rounded-full hover:bg-on-inverse-surface/10 transition-colors"
+        className="ml-auto -mr-3 -my-1.5 w-11 h-11 shrink-0 flex items-center justify-center rounded-full hover:bg-on-inverse-surface/10 motion-safe:transition-colors"
       >
         <X className="size-5" aria-hidden="true" />
       </button>
