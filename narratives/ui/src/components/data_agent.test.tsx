@@ -34,6 +34,7 @@ import { COMPOSER_DISCLAIMER_TEXT } from '@/src/components/note_composer';
 import { ANSWER_SETTLE_MAX_MS } from '@/src/components/panel_answer';
 import { DEBUG_PANEL_COPY } from '@/src/components/panel_debug/copy_debug';
 import { CLOSE_REASONING_LABEL, RETRY_LABEL } from '@/src/config/copy_chat';
+import { SCROLL_PIN_OFFSET_PX } from '@/src/config/motion';
 import {
   ChatSessionContext,
   type ChatSessionContextValue,
@@ -401,6 +402,16 @@ describe('DataAgent prompt box disclaimer', () => {
 });
 
 describe('DataAgent new-turn scroll', () => {
+  const turn: ChatTurn = {
+    userMessage: 'What is the population of France?',
+    status: 'done',
+    toolCalls: [],
+    thoughts: [],
+    text: 'About 68 million.',
+    blocks: [{ index: 0, type: 'text', markdown: 'About 68 million.' }],
+    provenance: [],
+  };
+
   it('scrolls <main>, not the window, to a newly added question', () => {
     // Test: A follow-up question is added to the chat.
     // Situation: The surface renders inside <main>, the app's scroll
@@ -413,15 +424,6 @@ describe('DataAgent new-turn scroll', () => {
     });
     const windowScrollTo = vi.fn();
     vi.stubGlobal('scrollTo', windowScrollTo);
-    const turn: ChatTurn = {
-      userMessage: 'What is the population of France?',
-      status: 'done',
-      toolCalls: [],
-      thoughts: [],
-      text: 'About 68 million.',
-      blocks: [{ index: 0, type: 'text', markdown: 'About 68 million.' }],
-      provenance: [],
-    };
     const { rerender } = render(<main>{chatSurface([turn])}</main>);
     const mainScrollTo = vi.fn();
     screen.getByRole('main').scrollTo = mainScrollTo;
@@ -436,19 +438,53 @@ describe('DataAgent new-turn scroll', () => {
     expect(mainScrollTo).toHaveBeenCalled();
     expect(windowScrollTo).not.toHaveBeenCalled();
   });
+
+  it("pins a newly added question SCROLL_PIN_OFFSET_PX below the band's top", () => {
+    // Test: Where the new-turn glide lands.
+    // Situation: A second turn is appended whose question sits 600px down
+    //            <main>, and the glide runs past its hold window.
+    // Expectation: <main> ends scrolled to 600px minus SCROLL_PIN_OFFSET_PX.
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const { rerender } = render(<main>{chatSurface([turn])}</main>);
+    const main = screen.getByRole('main');
+    const mainScrollTo = vi.fn();
+    main.scrollTo = mainScrollTo;
+
+    vi.spyOn(performance, 'now').mockReturnValue(10_000);
+    rerender(
+      <main>
+        {chatSurface([turn, { ...turn, userMessage: 'And Germany?' }])}
+      </main>,
+    );
+    const question = main.querySelector<HTMLElement>('[data-turn-index="1"]');
+    if (question) {
+      Object.defineProperty(question, 'offsetTop', { value: 600 });
+    }
+    // Run the frames past the glide and hold windows.
+    vi.spyOn(performance, 'now').mockReturnValue(20_000);
+    while (frames.length > 0) frames.shift()?.(performance.now());
+
+    expect(mainScrollTo.mock.lastCall).toEqual([0, 600 - SCROLL_PIN_OFFSET_PX]);
+  });
 });
 
 describe('TurnView closing the reasoning', () => {
   it.each([
-    [-100, 392],
+    [-100, 400 - SCROLL_PIN_OFFSET_PX],
     [100, undefined],
   ])('scrolls back to a question at %dpx only when it is above the band', (questionTop, target) => {
     // Test: Closing the reasoning from its end brings the question back.
     // Situation: A finished turn renders inside <main>, scrolled to 500px,
     //            with its reasoning open. The question's top sits 100px above
     //            the band, or 100px inside it, when the reader clicks close.
-    // Expectation: Above the band, the glide ends with the question 8px under
-    //              the band's top (scrollTop 392); inside it, nothing scrolls.
+    // Expectation: Above the band, the glide ends with the question
+    //              SCROLL_PIN_OFFSET_PX under the band's top; inside it,
+    //              nothing scrolls.
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {

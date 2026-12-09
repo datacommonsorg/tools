@@ -29,7 +29,10 @@ import {
   REASONING_VERIFYING_LABEL,
 } from '@/src/config/copy_chat';
 import { resetInstanceConfigForTests } from '@/src/config/instance_config';
-import { REASONING_COLLAPSE_MS } from '@/src/config/motion';
+import {
+  REASONING_COLLAPSE_MS,
+  SCROLL_PIN_OFFSET_PX,
+} from '@/src/config/motion';
 
 const writeSlot = (themeDocument: Record<string, unknown>): void => {
   const slot = document.createElement('script');
@@ -419,14 +422,14 @@ describe('ReasoningBlock', () => {
   });
 
   it.each([
-    [true, [{ top: 292, behavior: 'smooth' }]],
+    [true, [{ top: 300 - SCROLL_PIN_OFFSET_PX, behavior: 'smooth' }]],
     [false, undefined],
   ])('scrolls the answer to the top when the turn finishes (open=%s)', (open, scrolled) => {
     // Test: Finishing the turn brings the answer up under an open block.
     // Situation: The block streams inside <main>, open or collapsed, with the
     //            answer card 300px down, and the turn then finishes.
-    // Expectation: Open, <main> scrolls the card to 8px below the band's top;
-    //              collapsed, it does not scroll.
+    // Expectation: Open, <main> scrolls the card to SCROLL_PIN_OFFSET_PX below
+    //              the band's top; collapsed, it does not scroll.
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
     const main = document.createElement('main');
     const scrollBy = vi.fn();
