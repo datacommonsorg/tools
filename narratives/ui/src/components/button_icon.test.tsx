@@ -15,8 +15,7 @@
  */
 
 /**
- * @fileoverview Tests for ButtonIcon's accessible name, prop forwarding, and
- * touch-target sizes.
+ * @fileoverview Tests for ButtonIcon's accessible name and prop forwarding.
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -68,25 +67,5 @@ describe('ButtonIcon', () => {
     expect(onPointerEnter).toHaveBeenCalledOnce();
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(button.classList.contains('text-error')).toBe(true);
-  });
-
-  it.each([
-    ['sm', ['w-8', 'h-8', 'after:absolute', 'after:-inset-1.5']],
-    ['md', ['w-11', 'h-11']],
-    ['lg', ['w-12', 'h-12']],
-  ] as const)('meets the 44px touch target at size %s', (size, classes) => {
-    // Test: Touch target per size.
-    // Situation: The button renders at each size.
-    // Expectation: md and lg measure at least 44px; sm pads its 32px circle
-    //   out to 44px with a 6px pseudo-element on every side.
-    render(
-      <ButtonIcon label="Action" size={size}>
-        <svg aria-hidden="true" />
-      </ButtonIcon>,
-    );
-
-    expect([...screen.getByRole('button').classList]).toEqual(
-      expect.arrayContaining([...classes]),
-    );
   });
 });

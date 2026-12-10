@@ -913,13 +913,12 @@ select:not(:disabled) {
 }
 
 /* 2. M3 Rich Tooltip
-   Provides extended contextual detail with optional subhead and action buttons.
+   Provides extended contextual detail with an optional subhead.
    Tokens:
      - Container: surface container (#FFFFFF / elevated), 12dp corner radius,
        12dp top / 16dp horizontal / 8dp bottom padding, elevation level 2.
      - Subhead: title-small (14sp, 500 weight, #1D1B20).
      - Supporting text: body-small/medium (12sp/14sp, 400 weight, #49454F).
-     - Actions: label-large buttons (14sp, 500 weight, theme primary).
 */
 .dc-tooltip-rich {
   z-index: var(--z-index-tooltip);

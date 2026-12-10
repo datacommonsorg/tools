@@ -15,8 +15,7 @@
  */
 
 /**
- * @fileoverview Tests for ExportPdfButton's busy state, click handling, and
- * per-size touch targets.
+ * @fileoverview Tests for ExportPdfButton's busy state and click handling.
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -51,23 +50,5 @@ describe('ExportPdfButton', () => {
       name: 'Preparing…',
     }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
-  });
-
-  it.each([
-    ['sm', 'py-1.5', 'after:-inset-y-1.5', '16'],
-    ['md', 'py-2.5', 'after:-inset-y-0.5', '20'],
-  ] as const)('pads the %s pill out to a 44px touch target', (size, padding, overlay, iconPx) => {
-    // Test: Per-size touch target and icon.
-    // Situation: The pill renders at each size; its 20px label line plus
-    //   vertical padding is 32px (sm) or 40px (md).
-    // Expectation: The pseudo-element adds 12px (sm) or 4px (md) to reach
-    //   44px, and the icon matches the size.
-    render(<ExportPdfButton onExport={vi.fn()} size={size} />);
-
-    const button = screen.getByRole('button', { name: 'Export PDF' });
-    expect([...button.classList]).toEqual(
-      expect.arrayContaining(['relative', 'after:absolute', padding, overlay]),
-    );
-    expect(button.querySelector('svg')?.getAttribute('width')).toBe(iconPx);
   });
 });

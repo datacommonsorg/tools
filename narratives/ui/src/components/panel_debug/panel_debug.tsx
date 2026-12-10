@@ -323,8 +323,7 @@ export const DebugPanel = ({ turn }: DebugPanelProps) => {
   return (
     <>
       {/* `download_pdf.ts` and `index.css` strip `[data-non-print="true"]`
-          elements from print and PDF exports. The `after:` overlay widens the
-          32px button's hit area to the 44px touch-target minimum. */}
+          elements from print and PDF exports. */}
       <ButtonIcon
         ref={triggerButtonRef}
         label={DEBUG_PANEL_COPY.openButtonLabel}
