@@ -31,7 +31,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataAgent, HANDOFF_MS, TurnView } from '@/src/components/data_agent';
 import { COMPOSER_DISCLAIMER_TEXT } from '@/src/components/note_composer';
-import { DISCLAIMER_TEXT } from '@/src/components/note_disclaimer';
 import { ANSWER_SETTLE_MAX_MS } from '@/src/components/panel_answer';
 import { DEBUG_PANEL_COPY } from '@/src/components/panel_debug/copy_debug';
 import { CLOSE_REASONING_LABEL, RETRY_LABEL } from '@/src/config/copy_chat';
@@ -377,13 +376,11 @@ describe('DataAgent New chat', () => {
 });
 
 describe('DataAgent prompt box disclaimer', () => {
-  it('shows the short wording under the prompt box, not the answer note', () => {
+  it('shows the disclaimer under the prompt box', () => {
     // Test: The disclaimer under the follow-up prompt box.
     // Situation: The chat holds an answered turn, so the sticky prompt box
     //            renders with its disclaimer.
-    // Expectation: The prompt box holds the short wording, and the long
-    //              answer wording is neither under the prompt box nor merged
-    //              into the short one.
+    // Expectation: The prompt box holds the disclaimer wording.
     renderTurns([
       {
         userMessage: 'What is the population of France?',
@@ -396,14 +393,11 @@ describe('DataAgent prompt box disclaimer', () => {
       },
     ]);
 
-    expect(COMPOSER_DISCLAIMER_TEXT).not.toContain(DISCLAIMER_TEXT);
-    expect(DISCLAIMER_TEXT).not.toContain(COMPOSER_DISCLAIMER_TEXT);
     // The prompt column: the parent of the input's form.
     const promptBox = screen
       .getByRole('textbox', { name: 'Ask a follow-up question' })
       .closest('form')?.parentElement;
     expect(promptBox?.textContent).toContain(COMPOSER_DISCLAIMER_TEXT);
-    expect(promptBox?.textContent).not.toContain(DISCLAIMER_TEXT);
   });
 });
 

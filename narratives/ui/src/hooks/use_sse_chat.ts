@@ -265,7 +265,12 @@ function readDataGaps(value: unknown): DataGaps | undefined {
   return { intro, items };
 }
 
-/** Returns the charts a turn renders: the charts of its chart blocks, in order. */
+/**
+ * Returns the charts a turn renders: the charts of its chart blocks, in order.
+ *
+ * TODO: No app code calls this; only tests do. Remove it and read the chart
+ * blocks in those tests directly.
+ */
 export function getTurnCharts(turn: ChatTurn): ChartItem[] {
   return turn.blocks.flatMap((block) =>
     block.type === 'chart' ? [block.chart] : [],
