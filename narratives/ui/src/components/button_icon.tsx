@@ -52,7 +52,7 @@ export function ButtonIcon({
     <button
       type="button"
       aria-label={label}
-      className={`relative shrink-0 flex items-center justify-center rounded-full hover:bg-button-hover motion-safe:transition-colors ${SIZE_CLASSES[size]} ${className}`}
+      className={`relative shrink-0 flex items-center justify-center rounded-full enabled:hover:bg-button-hover motion-safe:transition-colors ${SIZE_CLASSES[size]} ${className}`}
       {...props}
     >
       {children}
