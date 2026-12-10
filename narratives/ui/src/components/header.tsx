@@ -19,6 +19,7 @@
  * wordmark, and primary navigation links.
  */
 
+import { ButtonIcon } from '@/src/components/button_icon';
 import { MenuIcon } from '@/src/components/icons';
 import { classifyLinkHref, Link } from '@/src/components/link';
 import { Tooltip } from '@/src/components/tooltip';
@@ -126,19 +127,18 @@ export function Header() {
           rail is hidden, and only when the drawer has an item to show. */}
       {hasDrawerItems && (
         <Tooltip label="Menu" placement="bottom">
-          <button
-            type="button"
-            aria-label="Open menu"
+          <ButtonIcon
+            label="Open menu"
             aria-expanded={isDrawerOpen}
             onClick={toggleDrawer}
-            className={`lg:hidden shrink-0 ml-1 w-10 h-10 flex items-center justify-center rounded-full transition-colors ${
+            className={`lg:hidden ml-1 ${
               isDrawerOpen
                 ? 'bg-button-hover text-on-surface'
-                : 'hover:bg-button-hover text-on-surface-variant'
+                : 'text-on-surface-variant'
             }`}
           >
             <MenuIcon size="lg" />
-          </button>
+          </ButtonIcon>
         </Tooltip>
       )}
     </header>

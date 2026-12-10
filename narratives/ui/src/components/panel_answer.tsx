@@ -34,7 +34,6 @@ import {
   isSectionHeading,
   SectionHeading,
 } from '@/src/components/heading_section';
-import { ExportIcon } from '@/src/components/icons';
 import { Link } from '@/src/components/link';
 import { CitationsList } from '@/src/components/list_citations';
 import { DisclaimerNote } from '@/src/components/note_disclaimer';
@@ -45,7 +44,6 @@ import { AnswerSection } from '@/src/components/section_answer';
 import { DataGapsSection } from '@/src/components/section_data_gaps';
 import { ChartTile } from '@/src/components/tile_chart';
 import { Toast } from '@/src/components/toast';
-import { Tooltip } from '@/src/components/tooltip';
 import {
   formatAnswerHeader,
   SUGGEST_DATASET_LINK_LABEL,
@@ -310,7 +308,7 @@ export function AnswerPanel({
               <DebugPanel turn={turn} />
             )}
           {isExportVisible && (
-            <ToolbarExportPdfPill onExport={onExport} busy={exporting} />
+            <ExportPdfButton size="sm" onExport={onExport} busy={exporting} />
           )}
         </CardHeader>
 
@@ -401,7 +399,9 @@ export function AnswerPanel({
 
           {/* 7. Export PDF (filled, in-content) */}
           {isExportVisible && (
-            <ExportPdfButton onExport={onExport} busy={exporting} />
+            <div className="flex items-center h-12" data-non-print="true">
+              <ExportPdfButton onExport={onExport} busy={exporting} />
+            </div>
           )}
         </div>
         {exportedAt !== null && (
@@ -680,33 +680,4 @@ function scheduleTextReveal(
     wordsBefore += words;
   });
   return schedule;
-}
-
-/**
- * Tonal "Export PDF" pill in the card's toolbar header, with the `output`
- * leading icon. Shares the tonal container/content tokens and the icon with
- * the <ExportPdfButton /> inside the card body, so the two read as one control
- * in two placements rather than two different buttons.
- */
-function ToolbarExportPdfPill({
-  onExport,
-  busy,
-}: {
-  onExport: () => void;
-  busy: boolean;
-}) {
-  return (
-    <Tooltip label="Download this answer as a PDF">
-      <button
-        type="button"
-        onClick={onExport}
-        disabled={busy}
-        className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-theme-container text-on-theme-container text-label-large enabled:hover:opacity-90 disabled:opacity-60"
-        aria-label="Export PDF"
-      >
-        <ExportIcon size="xs" />
-        <span>Export PDF</span>
-      </button>
-    </Tooltip>
-  );
 }

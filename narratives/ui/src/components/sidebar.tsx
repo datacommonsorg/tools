@@ -18,6 +18,7 @@
  * @fileoverview Renders the desktop left rail: the new-chat control.
  */
 
+import { ButtonIcon } from '@/src/components/button_icon';
 import { NewChatIcon } from '@/src/components/icons';
 import { Tooltip } from '@/src/components/tooltip';
 import { getRuntimeConfig } from '@/src/config/runtime_config';
@@ -48,16 +49,16 @@ export function Sidebar() {
       {/* Clears the conversation on screen and starts an empty one. Chats
           are not saved, so there is nothing to come back to. */}
       <Tooltip label="New chat" placement="right">
-        <button
-          type="button"
-          aria-label="New chat"
+        <ButtonIcon
+          label="New chat"
+          size="lg"
           onClick={newChat}
-          className={`w-12 h-12 flex items-center justify-center rounded-full hover:bg-button-hover transition-colors text-on-surface-variant motion-safe:animate-nudge-from-top ${
+          className={`text-on-surface-variant motion-safe:animate-nudge-from-top ${
             shouldShowNewChat ? '' : 'invisible'
           }`}
         >
           <NewChatIcon />
-        </button>
+        </ButtonIcon>
       </Tooltip>
     </aside>
   );

@@ -913,13 +913,12 @@ select:not(:disabled) {
 }
 
 /* 2. M3 Rich Tooltip
-   Provides extended contextual detail with optional subhead and action buttons.
+   Provides extended contextual detail with an optional subhead.
    Tokens:
      - Container: surface container (#FFFFFF / elevated), 12dp corner radius,
        12dp top / 16dp horizontal / 8dp bottom padding, elevation level 2.
      - Subhead: title-small (14sp, 500 weight, #1D1B20).
      - Supporting text: body-small/medium (12sp/14sp, 400 weight, #49454F).
-     - Actions: label-large buttons (14sp, 500 weight, theme primary).
 */
 .dc-tooltip-rich {
   z-index: var(--z-index-tooltip);
@@ -964,32 +963,6 @@ select:not(:disabled) {
   letter-spacing: 0.2px;
   color: var(--color-on-surface-variant, #444746);
   margin-bottom: 8px;
-}
-
-.dc-tooltip-rich-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  padding-top: 4px;
-}
-
-.dc-tooltip-rich-action-btn {
-  background: transparent;
-  border: none;
-  padding: 4px 8px;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.1px;
-  color: var(--color-theme-primary, #0b57d0);
-  cursor: pointer;
-  transition: background-color 150ms;
-}
-
-.dc-tooltip-rich-action-btn:hover {
-  background-color: var(--color-button-hover, #e1e5eb);
 }
 
 @keyframes dc-tooltip-in {

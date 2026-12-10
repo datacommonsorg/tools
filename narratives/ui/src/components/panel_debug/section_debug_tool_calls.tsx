@@ -27,6 +27,7 @@ import {
 } from '@/src/components/panel_debug/copy_debug';
 import {
   DEBUG_MONO_TEXT_CLASSES,
+  DEBUG_TEXT_BUTTON_CLASSES,
   DebugSection,
 } from '@/src/components/panel_debug/section_debug';
 import type { ToolCallEvent } from '@/src/hooks/use_sse_chat';
@@ -91,7 +92,7 @@ export const ToolCallsSection = ({
                   type="button"
                   aria-expanded={isResultOpen}
                   onClick={() => onToggleKey(callKey)}
-                  className="self-start min-h-11 inline-flex items-center text-label-large text-theme-primary"
+                  className={`self-start ${DEBUG_TEXT_BUTTON_CLASSES}`}
                 >
                   {formatRawResponseToggleLabel(
                     isResultOpen,

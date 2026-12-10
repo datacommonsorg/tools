@@ -44,7 +44,6 @@ import { createPortal } from 'react-dom';
  *    - Container: Surface container, 12dp corner radius, elevation level 2, 12dp/16dp/8dp padding
  *    - Subhead: Title small (14sp, 500 weight)
  *    - Body: Body small/medium (12sp/14sp, 400 weight)
- *    - Actions: Label large buttons (14sp, 500 weight)
  */
 
 /** Gap between the anchor's edge and the tooltip, in px (M3: 4dp). */
@@ -91,21 +90,16 @@ export interface TooltipProps {
   label?: string;
   /** Optional subhead/title for M3 Rich Tooltips (m3.material.io/components/tooltips). */
   title?: string;
-  /** Optional primary action label for M3 Rich Tooltips. */
-  actionLabel?: string;
-  /** Optional primary action callback for M3 Rich Tooltips. */
-  onAction?: () => void;
-  /** Optional secondary action label for M3 Rich Tooltips. */
-  secondaryActionLabel?: string;
-  /** Optional secondary action callback for M3 Rich Tooltips. */
-  onSecondaryAction?: () => void;
   /** Optional custom rich content for M3 Rich Tooltips. */
   content?: ReactNode;
-  /** Tooltip variant: "plain" (default for short labels) or "rich". Auto-inferred if title, actionLabel, or content is provided. */
+  /** Tooltip variant: "plain" (default for short labels) or "rich". Auto-inferred if title or content is provided. */
   variant?: 'plain' | 'rich';
   /** Preferred side. Flips to the opposite side when there is no room. */
   placement?: Placement;
-  /** The trigger. Must be a host element (button, a, …) so it can take a ref. */
+  /**
+   * The trigger: a host element (button, a, …), or a component that spreads
+   * `ref` and its pointer and focus handlers onto one, such as `ButtonIcon`.
+   */
   children: ReactElement<Record<string, unknown>>;
 }
 
@@ -118,18 +112,12 @@ interface Coords {
 export function Tooltip({
   label,
   title,
-  actionLabel,
-  onAction,
-  secondaryActionLabel,
-  onSecondaryAction,
   content,
   variant,
   placement,
   children,
 }: TooltipProps) {
-  const isRich =
-    variant === 'rich' ||
-    Boolean(title || actionLabel || secondaryActionLabel || content);
+  const isRich = variant === 'rich' || Boolean(title || content);
   const preferredSide: Placement = placement ?? (isRich ? 'bottom' : 'top');
 
   const [open, setOpen] = useState(false);
@@ -308,36 +296,6 @@ export function Tooltip({
                 )}
                 {label && <div className="dc-tooltip-rich-body">{label}</div>}
                 {content}
-                {(actionLabel || secondaryActionLabel) && (
-                  <div className="dc-tooltip-rich-actions">
-                    {secondaryActionLabel && (
-                      <button
-                        type="button"
-                        className="dc-tooltip-rich-action-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSecondaryAction?.();
-                          hide();
-                        }}
-                      >
-                        {secondaryActionLabel}
-                      </button>
-                    )}
-                    {actionLabel && (
-                      <button
-                        type="button"
-                        className="dc-tooltip-rich-action-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onAction?.();
-                          hide();
-                        }}
-                      >
-                        {actionLabel}
-                      </button>
-                    )}
-                  </div>
-                )}
               </>
             ) : (
               label
