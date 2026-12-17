@@ -47,8 +47,10 @@ export const parseQuery = async (
   const combineHint = selectedResultsSummary
     ? `\nMultiple chart cards selected with data: ${selectedResultsSummary}`
     : '';
-  const systemPrompt =
-    skill.systemPrompt + historyHint + atlasHint + chartHint + combineHint;
+  // Request-derived hints are sent in the user turn so that request text
+  // cannot change the system instruction.
+  const contextHints = historyHint + atlasHint + chartHint + combineHint;
+  const contextBlock = contextHints ? `Context:${contextHints}\n\n` : '';
 
   // When followUpContext is present, include the original query and Q&A chain
   // so the model can extract places/topic from the full conversation.
@@ -57,15 +59,15 @@ export const parseQuery = async (
     const chain = followUpContext.followUps
       .map((f) => `Q: "${f.question}" → A: "${f.answer}"`)
       .join('\n');
-    contents = `Original query: "${followUpContext.originalQuery}"\nFollow-up clarifications:\n${chain}\n\nCurrent query: "${query}"`;
+    contents = `${contextBlock}Original query: "${followUpContext.originalQuery}"\nFollow-up clarifications:\n${chain}\n\nCurrent query: "${query}"`;
   } else {
-    contents = `Query: "${query}"`;
+    contents = `${contextBlock}Query: "${query}"`;
   }
 
   const response = await genAI.models.generateContent({
     model: config.models.parseQuery,
     contents,
-    config: { systemInstruction: systemPrompt },
+    config: { systemInstruction: skill.systemPrompt },
   });
 
   const responseText = response.text || '';

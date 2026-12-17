@@ -30,6 +30,14 @@ const stripNoDataLinks = (md: string, withData: Set<string>): string => {
   );
 };
 
+/**
+ * Escapes text for use inside a Markdown table cell. Backslashes are escaped
+ * before pipes so that a backslash in the input cannot cancel a pipe escape.
+ */
+const escapeTableCell = (text: string): string => {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+};
+
 /** Build the variables table as an HTML string from a query result. */
 const buildTableHtml = (result: QueryResult): string => {
   const defaultScopeKey = getResultScopeKey(result);
@@ -48,7 +56,7 @@ const buildTableHtml = (result: QueryResult): string => {
     const facets = timeSeries?.facets || [];
     const facetCell =
       facets.length > 0
-        ? facets.map(formatFacetBlock).join('<br><br>').replace(/\|/g, '\\|')
+        ? facets.map(formatFacetBlock).join('<br><br>')
         : 'No data';
 
     const scopeKey = variable.isChildQuery
@@ -65,11 +73,10 @@ const buildTableHtml = (result: QueryResult): string => {
       ? `[${variable.name}](#fetch=${variable.dcid}&place=${scopeKey}&varName=${encodedVar}&placeName=${encodedPlace})`
       : variable.name;
 
-    const rationaleCell = variable.rationale
-      ? variable.rationale.replace(/\|/g, '\\|')
-      : '—';
+    const rationaleCell = variable.rationale || '—';
 
-    md += `| ${nameCell} | ${facetCell} | ${rationaleCell} |\n`;
+    const cells = [nameCell, facetCell, rationaleCell].map(escapeTableCell);
+    md += `| ${cells.join(' | ')} |\n`;
   }
 
   return marked.parse(md) as string;
