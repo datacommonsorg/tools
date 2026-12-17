@@ -84,7 +84,7 @@ export function CitationsList({
   return (
     <section
       aria-labelledby={`citations-heading-${turnIndex ?? 0}`}
-      className="mt-6 mb-2"
+      className="mt-6"
     >
       <h2
         id={`citations-heading-${turnIndex ?? 0}`}
