@@ -96,7 +96,7 @@ export const runToolLoop = async (
   // Track place DCID from tool responses
   let resolvedPlaceDcid: string | null = null;
 
-  // Build system instruction
+  // Build prompt clauses
   const atlasClause = atlasContext
     ? `\n\nATLAS CONTEXT (data the user already has loaded):\n${atlasContext}\nUse this context to understand what the user has already explored.`
     : '';
@@ -113,12 +113,11 @@ export const runToolLoop = async (
     ? `\n\nDATA COMMONS MCP PLAYBOOK:\n${mcpSkillPlaybook}`
     : '';
 
-  const systemInstruction =
-    skill.systemPrompt +
-    atlasClause +
-    dateRangeClause +
-    placeClause +
-    mcpPlaybookClause;
+  const systemInstruction = skill.systemPrompt + mcpPlaybookClause;
+
+  // Request-derived clauses are sent in the user turn so that request text
+  // cannot change the system instruction.
+  const requestContext = `${(atlasClause + dateRangeClause + placeClause).trimStart()}\n\n`;
 
   // Build messages with conversation history
   const messages: Content[] = [];
@@ -134,7 +133,7 @@ export const runToolLoop = async (
       role: 'user',
       parts: [
         {
-          text: `FOLLOW-UP CONTEXT:\nOriginal question: "${followUpContext.originalQuery}"\n${chain}\n\nNEW REQUEST: Find statistical variables for "${place}" related to: "${query}"`,
+          text: `${requestContext}FOLLOW-UP CONTEXT:\nOriginal question: "${followUpContext.originalQuery}"\n${chain}\n\nNEW REQUEST: Find statistical variables for "${place}" related to: "${query}"`,
         },
       ],
     });
@@ -149,7 +148,7 @@ export const runToolLoop = async (
       role: 'user',
       parts: [
         {
-          text: `CONVERSATION HISTORY:\n${historyContext}\n\nNEW REQUEST: Find statistical variables for "${place}" related to: "${query}"`,
+          text: `${requestContext}CONVERSATION HISTORY:\n${historyContext}\n\nNEW REQUEST: Find statistical variables for "${place}" related to: "${query}"`,
         },
       ],
     });
@@ -158,7 +157,7 @@ export const runToolLoop = async (
       role: 'user',
       parts: [
         {
-          text: `Find statistical variables for "${place}" related to: "${query}"`,
+          text: `${requestContext}Find statistical variables for "${place}" related to: "${query}"`,
         },
       ],
     });
