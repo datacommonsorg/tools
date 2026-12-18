@@ -28,7 +28,6 @@ import {
   type ChatTurn,
   type ConversationStateSlots,
   getCitationKey,
-  getTurnCharts,
   hasAnswer,
   type ProvenanceItem,
   parseSseStream,
@@ -166,6 +165,10 @@ const blankTurn = (): ChatTurn => ({
   blocks: [],
   provenance: [],
 });
+
+/** Returns the charts of a turn's chart blocks, in order. */
+const chartsOf = (turn: ChatTurn): ChartItem[] =>
+  turn.blocks.flatMap((block) => (block.type === 'chart' ? [block.chart] : []));
 
 /** Returns a completed turn the agent signed at the given index. */
 const signedTurn = (
@@ -830,7 +833,7 @@ describe('applyEvent', () => {
       }),
     );
 
-    expect(getTurnCharts(turn)[0].sort).toBe('descending');
+    expect(chartsOf(turn)[0].sort).toBe('descending');
   });
 
   it("maps a line chart's date bounds from the wire", () => {
@@ -864,7 +867,7 @@ describe('applyEvent', () => {
     ].reduce(applyEvent, blankTurn());
 
     expect(
-      getTurnCharts(turn).map(({ startDate, endDate }) => [startDate, endDate]),
+      chartsOf(turn).map(({ startDate, endDate }) => [startDate, endDate]),
     ).toEqual([
       ['2005', '2020-06'],
       [undefined, undefined],
@@ -897,7 +900,7 @@ describe('applyEvent', () => {
       }),
     ].reduce(applyEvent, blankTurn());
 
-    expect(getTurnCharts(turn).map((chart) => chart.facetIds)).toEqual([
+    expect(chartsOf(turn).map((chart) => chart.facetIds)).toEqual([
       undefined,
       { Count_Person: 'f1' },
       undefined,
@@ -2075,31 +2078,6 @@ const LINE_CHART: ChartItem = {
   variableDcids: ['Count_Person'],
   placeDcids: ['country/FRA'],
 };
-
-describe('getTurnCharts', () => {
-  it("reads the charts from the turn's chart blocks", () => {
-    // Test: The chart list of a turn streamed as blocks.
-    // Situation: One turn holds a text block and a chart block, another
-    //   holds only a text block, and a third holds no blocks.
-    // Expectation: The first returns the chart block's chart and the others
-    //   return none.
-    const withChartBlock: ChatTurn = {
-      ...blankTurn(),
-      blocks: [
-        { index: 0, type: 'text', markdown: 'About 68 million.' },
-        { index: 1, type: 'chart', chart: LINE_CHART },
-      ],
-    };
-    const textOnlyBlocks: ChatTurn = {
-      ...blankTurn(),
-      blocks: [{ index: 0, type: 'text', markdown: 'About 68 million.' }],
-    };
-
-    expect(getTurnCharts(withChartBlock)).toEqual([LINE_CHART]);
-    expect(getTurnCharts(textOnlyBlocks)).toEqual([]);
-    expect(getTurnCharts(blankTurn())).toEqual([]);
-  });
-});
 
 describe('hasAnswer', () => {
   it('reports only a turn with answer text as having an answer', () => {

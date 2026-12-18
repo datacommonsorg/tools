@@ -21,10 +21,7 @@
 
 import { Link } from '@/src/components/link';
 
-/**
- * The AI-content wording under the prompt box. Each answer has its own wording
- * (DISCLAIMER_TEXT in note_disclaimer.tsx).
- */
+/** The AI-content wording under the prompt box. */
 export const COMPOSER_DISCLAIMER_TEXT =
   'Data overviews are synthesized by Gemini. Gemini is AI and can make mistakes; please verify content against primary source data.';
 
