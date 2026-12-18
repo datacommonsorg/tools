@@ -15,7 +15,7 @@
  */
 
 /**
- * @fileoverview Renders a completed answer as a side-panel card: markdown body, sources, charts, disclaimer, export, and follow-ups.
+ * @fileoverview Renders a completed answer as a side-panel card: markdown body, sources, charts, export, and follow-ups.
  */
 
 import {
@@ -36,7 +36,6 @@ import {
 } from '@/src/components/heading_section';
 import { Link } from '@/src/components/link';
 import { CitationsList } from '@/src/components/list_citations';
-import { DisclaimerNote } from '@/src/components/note_disclaimer';
 import { DebugPanel } from '@/src/components/panel_debug/panel_debug';
 import { isTurnSettled } from '@/src/components/panel_debug/report_debug';
 import { FollowUpQuestions } from '@/src/components/questions_follow_up';
@@ -53,12 +52,11 @@ import {
 import { IS_PDF_EXPORT_ENABLED } from '@/src/config/features';
 import { REDUCED_MOTION_QUERY } from '@/src/config/motion';
 import { useDebugMode } from '@/src/hooks/use_debug_mode';
-import {
-  type AnswerBlock,
-  type ChartItem,
-  type ChatTurn,
-  type DataGaps,
-  getTurnCharts,
+import type {
+  AnswerBlock,
+  ChartItem,
+  ChatTurn,
+  DataGaps,
 } from '@/src/hooks/use_sse_chat';
 import { downloadPdf } from '@/src/utils/download_pdf';
 import {
@@ -152,7 +150,6 @@ export function AnswerPanel({
   promptTextareaRef,
 }: AnswerPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const hasCharts = getTurnCharts(turn).length > 0;
   // A panel that mounts mid-stream, or whose caller waits on `onSettled`, is
   // taking over from the skeleton, so it reveals its text in reading order.
   // The caller check covers a stream that closed in the same render as the
@@ -384,8 +381,8 @@ export function AnswerPanel({
             </p>
           )}
 
-          {/* 5. Citations: at the end of the document, above the disclaimer,
-            where a reader who has finished the answer looks for them. */}
+          {/* 5. Citations: at the end of the document, where a reader who has
+            finished the answer looks for them. */}
           {hasCitations && (
             <CitationsList
               sources={turn.provenance}
@@ -394,10 +391,7 @@ export function AnswerPanel({
             />
           )}
 
-          {/* 6. Disclaimer */}
-          {(hasCharts || hasCitations) && <DisclaimerNote />}
-
-          {/* 7. Export PDF (filled, in-content) */}
+          {/* 6. Export PDF (filled, in-content) */}
           {isExportVisible && (
             <div className="flex items-center h-12" data-non-print="true">
               <ExportPdfButton onExport={onExport} busy={exporting} />
