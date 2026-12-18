@@ -265,13 +265,6 @@ function readDataGaps(value: unknown): DataGaps | undefined {
   return { intro, items };
 }
 
-/** Returns the charts a turn renders: the charts of its chart blocks, in order. */
-export function getTurnCharts(turn: ChatTurn): ChartItem[] {
-  return turn.blocks.flatMap((block) =>
-    block.type === 'chart' ? [block.chart] : [],
-  );
-}
-
 /**
  * Reports whether a turn has an answer to show. The answer panel is shown
  * only once a turn has answer text: a turn with charts but no prose is a
