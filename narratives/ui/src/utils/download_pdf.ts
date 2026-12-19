@@ -475,8 +475,8 @@ const SIDES = ['top', 'right', 'bottom', 'left'] as const;
  * the content from a border that is no longer there. Tables keep their cell
  * borders, which are the grid, and the frame that wraps a table stays too:
  * its cells drop their outer edges because the frame draws them, so without
- * it the table would print with no outside border. The clone's own sections lose
- * their side padding too, since the page margin already insets them.
+ * it the table would print with no outside border. The clone's own sections
+ * lose their side padding too, since the page margin already insets them.
  *
  * Reads every computed style before writing any inline one, as
  * flattenForPrint does.
