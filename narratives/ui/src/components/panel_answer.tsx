@@ -46,6 +46,8 @@ import { ChartTile } from '@/src/components/tile_chart';
 import { Toast } from '@/src/components/toast';
 import { Tooltip } from '@/src/components/tooltip';
 import {
+  EXPORT_PDF_FAILURE_MESSAGE,
+  EXPORT_PDF_SUCCESS_MESSAGE,
   formatAnswerHeader,
   SUGGEST_DATASET_LINK_LABEL,
   SUGGEST_DATASET_PROMPT,
@@ -277,12 +279,12 @@ export function AnswerPanel({
     setExporting(true);
     try {
       await downloadPdf(panelRef.current, turn.title ?? turn.userMessage);
-      setExportNotice({ at: Date.now(), message: 'PDF downloaded' });
+      setExportNotice({ at: Date.now(), message: EXPORT_PDF_SUCCESS_MESSAGE });
     } catch (error) {
       console.error('PDF export failed', error);
       setExportNotice({
         at: Date.now(),
-        message: 'Couldn’t export the PDF. Try again.',
+        message: EXPORT_PDF_FAILURE_MESSAGE,
       });
     } finally {
       setExporting(false);

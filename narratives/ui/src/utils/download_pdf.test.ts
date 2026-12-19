@@ -15,6 +15,7 @@ import {
   chartScaleFactor,
   fileNameFor,
   flattenForPrint,
+  inlineCharts,
   MAX_CARD_PAGE_FILL,
   MAX_CHART_SCALE,
   pageBreak,
@@ -77,32 +78,20 @@ describe('pageBreak', () => {
     expect(pageBreak(0, PAGE, CANVAS, [{ top: 200, bottom: 900 }])).toBe(PAGE);
   });
 
-  it('splits a chart that is taller than a page, having nowhere else to put it', () => {
+  it('splits a block taller than a page, such as a long table, having nowhere else to put it', () => {
     // Moving the break would not help: it cannot fit on the next page either.
     const tall: Band = { top: 1500, bottom: 4200 };
     expect(pageBreak(0, PAGE, CANVAS, [tall])).toBe(PAGE);
   });
 
-  it('splits a table rather than emitting a nearly empty page', () => {
-    // A table starting 100px into a 2000px page. Breaking there would leave a
-    // page that is 5% full, which reads worse than the split it avoids.
-    const early: Band = { top: 100, bottom: 2500 };
-    expect(pageBreak(0, PAGE, CANVAS, [early])).toBe(PAGE);
-  });
-
-  it('moves a chart to the next page however empty that leaves this one', () => {
-    // Same start, but a chart: it is never cut while it fits on a page.
-    const early: Band = { top: 100, bottom: 2050, isChart: true };
+  it('moves a block to the next page however empty that leaves this one', () => {
+    // A table or chart starting 100px into a 2000px page, which fits on a
+    // page: it is never cut.
+    const early: Band = { top: 100, bottom: 2050 };
     expect(pageBreak(0, PAGE, CANVAS, [early])).toBe(100);
   });
 
-  it('moves the break when the page is filled past the threshold', () => {
-    // Same shape, but the chart starts past MIN_PAGE_FILL (25% of 2000).
-    const late: Band = { top: 600, bottom: 2500 };
-    expect(pageBreak(0, PAGE, CANVAS, [late])).toBe(600);
-  });
-
-  it('measures the fill threshold from the page start, not the canvas start', () => {
+  it('measures the break from the page start, not the canvas start', () => {
     // Second page: offset 2000, chart at 2700 is 700px in — past the threshold.
     const band: Band = { top: 2700, bottom: 4500 };
     expect(pageBreak(2000, PAGE, CANVAS, [band])).toBe(700);
@@ -163,12 +152,14 @@ describe('the height cap and the page break together', () => {
   it('never splits a capped chart card, wherever on the page it lands', () => {
     const height = Math.floor(PAGE * MAX_CARD_PAGE_FILL);
     for (let top = 0; top <= PAGE; top += 7) {
-      const card: Band = { top, bottom: top + height, isChart: true };
+      const card: Band = { top, bottom: top + height };
       const boundary = pageBreak(0, PAGE, CANVAS, [card]);
       const split = card.top < boundary && card.bottom > boundary;
       expect(split, `card at ${top}-${card.bottom} split at ${boundary}`).toBe(
         false,
       );
+      // A break moved above the card still leaves a tenth of the page used.
+      expect(boundary).toBeGreaterThanOrEqual(PAGE * (1 - MAX_CARD_PAGE_FILL));
     }
   });
 });
@@ -336,9 +327,11 @@ describe('removeBlockFrames', () => {
   it('unframes blocks and their sections, but keeps table borders', () => {
     // Test: Borders and side padding in the PDF.
     // Situation: A padded section holding a bordered, padded block, a box
-    //   bordered on one side only, and a table with bordered cells.
+    //   bordered on one side only, a table with bordered cells, and a frame
+    //   wrapping a table.
     // Expectation: The block loses its border and side padding, the section
-    //   its side padding; the one-sided rule and the cell borders stay.
+    //   its side padding; the one-sided rule, the cell borders, and the
+    //   table's frame stay.
     const frame =
       'border-top:1px solid #000;border-right:1px solid #000;' +
       'border-bottom:1px solid #000;border-left:1px solid #000;';
@@ -348,6 +341,7 @@ describe('removeBlockFrames', () => {
         <div id="block" style="${frame}padding-left:16px;padding-right:16px;padding-top:8px"></div>
         <div id="rule" style="border-bottom:1px solid #000"></div>
         <table><tbody><tr><td id="cell" style="${frame}"></td></tr></tbody></table>
+        <div id="table-frame" style="${frame}"><table></table></div>
       </div>
     `;
     document.body.appendChild(root);
@@ -361,6 +355,7 @@ describe('removeBlockFrames', () => {
     expect(byId('section')?.style.paddingRight).toBe('0px');
     expect(byId('rule')?.style.borderBottom).toBe('1px solid #000');
     expect(byId('cell')?.style.borderLeftWidth).toBe('1px');
+    expect(byId('table-frame')?.style.borderTopWidth).toBe('1px');
   });
 });
 
@@ -407,5 +402,53 @@ describe('addRulesForPrint', () => {
     expect(tagBefore('second')).toBe('HR');
     expect(tagBefore('nested')).toBe('P');
     expect(root.querySelectorAll('hr')).toHaveLength(2);
+  });
+});
+
+describe('inlineCharts', () => {
+  /** A chart host whose shadow root holds `html`. */
+  function chartHost(html: string): HTMLElement {
+    const host = document.createElement('datacommons-line');
+    host.attachShadow({ mode: 'open' }).innerHTML = html;
+    return host;
+  }
+  /** A panel holding one chart card around `host`. */
+  function panel(host: HTMLElement): HTMLElement {
+    const root = document.createElement('div');
+    const card = document.createElement('div');
+    card.className = 'dc-chart-card';
+    card.appendChild(host);
+    root.appendChild(card);
+    return root;
+  }
+  const DRAWN = (id: string) =>
+    `<div class="chart-container"><svg id="${id}"></svg></div>`;
+
+  it('prints the copy that redrew at page width', () => {
+    // Test: The chart drawing the PDF carries.
+    // Situation: The copy's chart drew, as did the on-screen chart.
+    // Expectation: The copy's drawing replaces its host.
+    const clone = panel(chartHost(DRAWN('redrawn')));
+    const original = panel(chartHost(DRAWN('screen')));
+
+    inlineCharts(clone, original);
+
+    expect(clone.querySelector('datacommons-line')).toBeNull();
+    expect(clone.querySelector('[data-chart-inner] #redrawn')).not.toBeNull();
+    expect(clone.querySelector('#screen')).toBeNull();
+  });
+
+  it('falls back to the on-screen drawing when the copy is still loading', () => {
+    // Test: A copy that did not finish redrawing.
+    // Situation: The copy's chart is still loading; the on-screen one drew.
+    // Expectation: The on-screen drawing stands in for it.
+    const clone = panel(
+      chartHost('<div class="chart-container loading"></div>'),
+    );
+    const original = panel(chartHost(DRAWN('screen')));
+
+    inlineCharts(clone, original);
+
+    expect(clone.querySelector('[data-chart-inner] #screen')).not.toBeNull();
   });
 });

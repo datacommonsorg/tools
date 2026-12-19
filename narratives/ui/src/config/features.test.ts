@@ -21,9 +21,9 @@
 import { expect, it } from 'vitest';
 import { IS_PDF_EXPORT_ENABLED } from '@/src/config/features';
 
-it('ships with PDF export disabled', () => {
+it('ships with PDF export enabled', () => {
   // Test: The shipped PDF export setting.
   // Situation: The flag as built, with no mock.
-  // Expectation: PDF export is off.
-  expect(IS_PDF_EXPORT_ENABLED).toBe(false);
+  // Expectation: PDF export is on.
+  expect(IS_PDF_EXPORT_ENABLED).toBe(true);
 });

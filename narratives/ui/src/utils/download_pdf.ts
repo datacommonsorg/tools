@@ -38,26 +38,22 @@ const JPEG_QUALITY = 0.92;
  */
 export const MAX_CHART_SCALE = 1;
 /**
- * Least fraction of a page that must be filled before a break is moved up to
- * avoid splitting a table. Below this, shifting the break would emit a page
- * that is mostly blank, which reads worse than the split it avoids. Charts
- * are exempt: a break always moves above a chart.
- */
-const MIN_PAGE_FILL = 0.25;
-/**
  * The tallest a chart card may be, as a fraction of the page.
  *
  * A card no taller than a page can always start a page whole, so pageBreak
- * never has to cut it. The rare chart that comes out taller is scaled down
- * until it fits — the one case a chart prints below scale 1.
+ * never has to cut it. Short of a full page, so a card can only cross a
+ * boundary once it starts at least the remaining tenth of the way down: a
+ * break moved above it never leaves a page that is nearly blank. The rare
+ * chart that comes out taller is scaled down until it fits — the one case a
+ * chart prints below scale 1.
  */
-export const MAX_CARD_PAGE_FILL = 1;
+export const MAX_CARD_PAGE_FILL = 0.9;
 /**
  * Slack, in CSS px, taken off the height cap.
  *
  * pageBreak works in whole canvas pixels and floors the page height, so a card
- * sized to exactly a page could come out a fraction of a pixel taller than one
- * and be split by that rounding alone.
+ * sized to exactly the cap could come out a fraction of a pixel taller than it
+ * and land a hair the wrong side of the boundary by that rounding alone.
  */
 const CARD_HEIGHT_SLACK_PX = 4;
 
@@ -224,16 +220,17 @@ function cloneWithComputedStyles(source: Element): Element {
  * redrew themselves at the page width; `original` is the live panel, whose
  * drawings stand in for any copy that did not finish.
  */
-function inlineCharts(clone: HTMLElement, original: HTMLElement) {
+export function inlineCharts(clone: HTMLElement, original: HTMLElement) {
   const originalHosts = Array.from(original.querySelectorAll(CHART_HOSTS));
   const cloneHosts = Array.from(clone.querySelectorAll(CHART_HOSTS));
 
-  originalHosts.forEach((original, index) => {
+  originalHosts.forEach((originalHost, index) => {
     const target = cloneHosts[index];
     if (!target) return;
     // The copy redrew itself at the page width once mounted. A copy that did
     // not settle in time falls back to the on-screen drawing.
-    const host = dcChartRenderState(target) === 'pending' ? original : target;
+    const host =
+      dcChartRenderState(target) === 'pending' ? originalHost : target;
     const root = (host as Element & { shadowRoot: ShadowRoot | null })
       .shadowRoot;
     const content = root?.firstElementChild;
@@ -410,12 +407,17 @@ function unbreakableBands(clone: HTMLElement): Band[] {
   const origin = clone.getBoundingClientRect().top;
   const bands: Band[] = [];
   clone.querySelectorAll<HTMLElement>('.dc-chart-card, table').forEach((el) => {
-    const rect = el.getBoundingClientRect();
+    // A table is measured by the frame around it, when it has one, so the
+    // frame's top edge moves to the next page with the table.
+    const frame =
+      el.tagName === 'TABLE' && el.parentElement?.childElementCount === 1
+        ? el.parentElement
+        : el;
+    const rect = frame.getBoundingClientRect();
     if (rect.height <= 0) return;
     bands.push({
       top: (rect.top - origin) * CANVAS_SCALE,
       bottom: (rect.bottom - origin) * CANVAS_SCALE,
-      isChart: el.classList.contains('dc-chart-card'),
     });
   });
   return bands.sort((a, b) => a.top - b.top);
@@ -425,8 +427,6 @@ function unbreakableBands(clone: HTMLElement): Band[] {
 export interface Band {
   top: number;
   bottom: number;
-  /** A chart is never split while it fits on a page; a table can be. */
-  isChart?: boolean;
 }
 
 /**
@@ -438,12 +438,10 @@ export interface Band {
  * falls inside a chart or a table, this moves the break up to that block's top
  * so the block starts the next page whole.
  *
- * A block taller than a page falls through to the naive break: it has to be
- * split, there is nowhere else to put it. A table starting so close to the
- * top of the page that moving the break would emit a nearly empty page is
- * split too. A chart is not: it moves to the next page whatever that leaves
- * behind, and fitCardsToPage keeps every chart card within a page so it
- * always can.
+ * A block that fits on a page moves to the next one whatever that leaves
+ * behind. Only a block taller than a page falls through to the naive break:
+ * it has to be split, there is nowhere else to put it. fitCardsToPage keeps
+ * every chart card within a page, so only a long table can be split.
  */
 export function pageBreak(
   offset: number,
@@ -462,9 +460,6 @@ export function pageBreak(
   const shortened = straddled.top - offset;
   // At or above the page top, the block already starts this page.
   if (shortened <= 0) return naive;
-  if (!straddled.isChart && shortened < pageHeight * MIN_PAGE_FILL) {
-    return naive;
-  }
   return shortened;
 }
 
@@ -478,7 +473,9 @@ const SIDES = ['top', 'right', 'bottom', 'left'] as const;
  * A block is any element bordered on all four sides: a chart's card, a boxed
  * section. Its border goes, and so does its side padding, which only inset
  * the content from a border that is no longer there. Tables keep their cell
- * borders, which are the grid, not a frame. The clone's own sections lose
+ * borders, which are the grid, and the frame that wraps a table stays too:
+ * its cells drop their outer edges because the frame draws them, so without
+ * it the table would print with no outside border. The clone's own sections lose
  * their side padding too, since the page margin already insets them.
  *
  * Reads every computed style before writing any inline one, as
@@ -488,6 +485,7 @@ export function removeBlockFrames(clone: HTMLElement) {
   const framed = Array.from(clone.querySelectorAll<HTMLElement>('*')).filter(
     (el) => {
       if (el.closest('table, .sr-only')) return false;
+      if (el.querySelector(':scope > table')) return false;
       const computed = window.getComputedStyle(el);
       return SIDES.every(
         (side) =>
