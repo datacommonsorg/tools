@@ -15,62 +15,50 @@
  */
 
 /**
- * @fileoverview Renders a button that exports the answer panel to PDF.
+ * @fileoverview Renders the tonal pill that exports the answer panel to PDF.
  */
 
-import { useRef } from 'react';
 import { ExportIcon } from '@/src/components/icons';
 import { Tooltip } from '@/src/components/tooltip';
 
 interface ExportPdfButtonProps {
   onExport: () => void;
   busy?: boolean;
-  label?: string;
+  /** `sm` sits in the card toolbar; `md` sits in the answer body. */
+  size?: 'sm' | 'md';
 }
 
-const COLOR_FILL = 'var(--color-theme-container)';
-const COLOR_TEXT = 'var(--color-on-theme-container)';
-const FONT_STACK =
-  '"Google Sans Text", "Google Sans", Inter, system-ui, sans-serif';
+/**
+ * Per-size padding, plus a pseudo-element that pads the pill out to a 44px
+ * touch target without changing the layout.
+ */
+const SIZE_CLASSES = {
+  sm: 'py-1.5 after:-inset-y-1.5',
+  md: 'py-2.5 after:-inset-y-0.5',
+} as const;
 
-/** Tonal "Export PDF" pill that exports the enclosing answer panel to PDF. */
+const ICON_SIZE = { sm: 'xs', md: 'sm' } as const;
+
+/**
+ * Tonal "Export PDF" pill. One control shared by the toolbar and the answer
+ * body, so the two placements cannot drift apart.
+ */
 export function ExportPdfButton({
   onExport,
   busy = false,
-  label = 'Export PDF',
+  size = 'md',
 }: ExportPdfButtonProps) {
-  const internalRef = useRef<HTMLButtonElement>(null);
-
   return (
-    <div
-      className="flex items-center"
-      style={{ height: 48 }}
-      data-non-print="true"
-    >
-      <Tooltip label="Download this answer as a PDF">
-        <button
-          ref={internalRef}
-          type="button"
-          onClick={onExport}
-          disabled={busy}
-          className="inline-flex items-center justify-center cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-60"
-          style={{
-            backgroundColor: COLOR_FILL,
-            color: COLOR_TEXT,
-            border: 0,
-            borderRadius: 100,
-            padding: '10px 16px',
-            gap: 8,
-            fontFamily: FONT_STACK,
-            fontSize: 14,
-            lineHeight: '20px',
-            fontWeight: 500,
-          }}
-        >
-          <ExportIcon />
-          <span>{busy ? 'Preparing…' : label}</span>
-        </button>
-      </Tooltip>
-    </div>
+    <Tooltip label="Download this answer as a PDF">
+      <button
+        type="button"
+        onClick={onExport}
+        disabled={busy}
+        className={`relative inline-flex items-center justify-center gap-2 px-4 rounded-full bg-theme-container text-on-theme-container text-label-large after:absolute after:inset-x-0 enabled:hover:opacity-90 disabled:opacity-60 focus-visible:outline-offset-2 motion-safe:transition-opacity ${SIZE_CLASSES[size]}`}
+      >
+        <ExportIcon size={ICON_SIZE[size]} />
+        <span>{busy ? 'Preparing…' : 'Export PDF'}</span>
+      </button>
+    </Tooltip>
   );
 }

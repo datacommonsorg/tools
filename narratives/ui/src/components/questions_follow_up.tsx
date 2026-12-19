@@ -18,6 +18,8 @@
  * @fileoverview Renders clickable follow-up questions that resubmit the query via the onAsk callback.
  */
 
+import { BUTTON_COMPACT_CLASSES } from '@/src/components/button_classes';
+
 interface FollowUpQuestionsProps {
   questions: string[];
   onAsk?: (question: string) => void;
@@ -51,7 +53,7 @@ export function FollowUpQuestions({
             <button
               type="button"
               onClick={() => onAsk?.(q)}
-              className="block py-1 text-left hover:underline"
+              className={`block text-left hover:underline ${BUTTON_COMPACT_CLASSES}`}
             >
               {q}
             </button>

@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { ButtonIcon } from '@/src/components/button_icon';
 import { ChevronDownIcon } from '@/src/components/icons';
 import { DEBUG_PANEL_COPY } from '@/src/components/panel_debug/copy_debug';
 
@@ -42,7 +43,7 @@ const TAB_STRIP_CLASSES =
 const TAB_LIST_CLASSES =
   'flex-1 min-w-0 flex items-center gap-1 overflow-x-auto thin-scrollbar';
 const SCROLL_BUTTON_CLASSES =
-  'w-11 h-11 shrink-0 flex items-center justify-center rounded-full text-on-surface-variant hover:bg-button-hover hover:text-on-surface focus-visible:-outline-offset-2 motion-safe:transition-colors disabled:opacity-30 disabled:pointer-events-none';
+  'text-on-surface-variant hover:text-on-surface focus-visible:-outline-offset-2 disabled:opacity-30 disabled:pointer-events-none';
 const TAB_BASE_CLASSES =
   'min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full border text-label-large whitespace-nowrap focus-visible:-outline-offset-2 motion-safe:transition-colors';
 const TAB_ACTIVE_CLASSES =
@@ -273,15 +274,14 @@ export const DebugTabs = <T extends string = string>({
   return (
     <div className={TAB_STRIP_CLASSES}>
       {hasOverflow && (
-        <button
-          type="button"
-          aria-label={DEBUG_PANEL_COPY.scrollTabsLeftLabel}
+        <ButtonIcon
+          label={DEBUG_PANEL_COPY.scrollTabsLeftLabel}
           disabled={!canScrollLeft}
           onClick={() => scrollTabsByDirection(-1)}
           className={SCROLL_BUTTON_CLASSES}
         >
           <ChevronDownIcon size="sm" className="rotate-90" />
-        </button>
+        </ButtonIcon>
       )}
       <div
         ref={tabListRef}
@@ -328,15 +328,14 @@ export const DebugTabs = <T extends string = string>({
         })}
       </div>
       {hasOverflow && (
-        <button
-          type="button"
-          aria-label={DEBUG_PANEL_COPY.scrollTabsRightLabel}
+        <ButtonIcon
+          label={DEBUG_PANEL_COPY.scrollTabsRightLabel}
           disabled={!canScrollRight}
           onClick={() => scrollTabsByDirection(1)}
           className={SCROLL_BUTTON_CLASSES}
         >
           <ChevronDownIcon size="sm" className="-rotate-90" />
-        </button>
+        </ButtonIcon>
       )}
     </div>
   );

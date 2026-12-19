@@ -28,6 +28,7 @@ import {
 } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ButtonIcon } from '@/src/components/button_icon';
 import { BugReportIcon } from '@/src/components/icons';
 import { DebugPanelBody } from '@/src/components/panel_debug/body_debug';
 import { DEBUG_PANEL_COPY } from '@/src/components/panel_debug/copy_debug';
@@ -288,21 +289,20 @@ export const DebugPanel = ({ turn }: DebugPanelProps) => {
                       <button
                         type="button"
                         onClick={handleCopyJson}
-                        className="min-h-11 px-3 py-1.5 rounded-full border border-border bg-surface text-label-large text-on-surface hover:bg-button-hover transition-colors inline-flex items-center justify-center"
+                        className="min-h-11 px-3 py-1.5 rounded-full border border-border bg-surface text-label-large text-on-surface hover:bg-button-hover motion-safe:transition-colors inline-flex items-center justify-center"
                       >
                         {COPY_BUTTON_LABELS[copyStatus]}
                       </button>
-                      <button
+                      <ButtonIcon
                         ref={closeButtonRef}
-                        type="button"
+                        label={DEBUG_PANEL_COPY.closeButtonLabel}
                         onClick={() => setIsOpen(false)}
-                        aria-label={DEBUG_PANEL_COPY.closeButtonLabel}
-                        className="w-11 h-11 shrink-0 flex items-center justify-center rounded-full hover:bg-button-hover transition-colors text-on-surface-variant text-body-large-emphasized"
+                        className="text-on-surface-variant text-body-large-emphasized"
                       >
                         <span aria-hidden="true">
                           {DEBUG_PANEL_COPY.closeButtonGlyph}
                         </span>
-                      </button>
+                      </ButtonIcon>
                     </div>
                     <div aria-live="polite" className="sr-only">
                       {COPY_LIVE_MESSAGES[copyStatus]}
@@ -323,23 +323,22 @@ export const DebugPanel = ({ turn }: DebugPanelProps) => {
   return (
     <>
       {/* `download_pdf.ts` and `index.css` strip `[data-non-print="true"]`
-          elements from print and PDF exports. The `after:` overlay widens the
-          32px button's hit area to the 44px touch-target minimum. */}
-      <button
+          elements from print and PDF exports. */}
+      <ButtonIcon
         ref={triggerButtonRef}
-        type="button"
+        label={DEBUG_PANEL_COPY.openButtonLabel}
+        size="sm"
         onClick={openDrawer}
-        aria-label={DEBUG_PANEL_COPY.openButtonLabel}
         aria-expanded={isOpen}
         title={DEBUG_PANEL_COPY.openButtonTitle}
         data-non-print="true"
-        className="group relative w-8 h-8 flex items-center justify-center rounded-full hover:bg-button-hover transition-colors text-error after:absolute after:-inset-1.5 after:content-['']"
+        className="group text-error"
       >
         <BugReportIcon
           size="sm"
           className="motion-safe:transition-transform motion-safe:duration-400 motion-safe:group-hover:rotate-25"
         />
-      </button>
+      </ButtonIcon>
       {drawerPortal}
     </>
   );
