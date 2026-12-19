@@ -273,11 +273,14 @@ Otherwise, the request runs through the agent loop in five steps:
 3. **Answer synthesis (`synthesis`):** The synthesis phase
    (`workflows/synthesis.py`, `workflows/blocks.py`, `workflows/charts.py`, and
    `workflows/chart_defaults.py`) writes the answer from the digest alone. The
-   prompt holds the digest's computed results (with floats rounded to display
-   precision), the numbered sources, the missing-data notes, the pattern's
-   directive, and a table inventory naming each cached table's variable, unit,
-   places, and dates; externally sourced text (variable names, source names, and
-   missing-data notes) stays in typed fields until the message is rendered. A
+   prompt holds the digest's computed results (preserving numeric precision
+   after stripping floating-point representation noise and integer `.0`
+   suffixes, so the UI rounds figures once at display time and aligns table
+   column precision), the numbered sources, the missing-data notes, the
+   pattern's directive, and a table inventory naming each cached table's
+   variable, unit, places, and dates; externally sourced text (variable names,
+   source names, and missing-data notes) stays in typed fields until the
+   message is rendered. A
    citation is one source as cited for one variable: each fetched table's
    source carries the table's variable, so two variables drawn from one source
    are two numbered sources, and each numbered source names its variable. Each
