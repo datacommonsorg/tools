@@ -2,6 +2,8 @@
  * @fileoverview Downloads an answer panel as a PDF file, without a print dialog.
  */
 
+import { dcChartRenderState } from '@/src/utils/datacommons_component';
+
 /** The Data Commons chart web components. */
 const CHART_HOSTS = [
   'datacommons-line',
@@ -28,32 +30,34 @@ const A4_CONTENT_HEIGHT_MM = A4_HEIGHT_MM - MARGIN_MM * 2;
 const CANVAS_SCALE = 2;
 /** JPEG quality for the page images. */
 const JPEG_QUALITY = 0.92;
-/** Ceiling on chart upscaling, so a small chart is not blown up absurdly. */
-const MAX_CHART_SCALE = 2;
+/**
+ * Ceiling on chart scaling. Charts are redrawn at the page width, so they
+ * print at scale 1 with their text at its screen size. Only a chart that could
+ * not be redrawn, and falls back to its on-screen drawing, can differ: wider
+ * than the page it shrinks to fit, narrower it stays as drawn, centered.
+ */
+export const MAX_CHART_SCALE = 1;
 /**
  * Least fraction of a page that must be filled before a break is moved up to
- * avoid splitting a chart. Below this, shifting the break would emit a page
- * that is mostly blank, which reads worse than the split it avoids.
+ * avoid splitting a table. Below this, shifting the break would emit a page
+ * that is mostly blank, which reads worse than the split it avoids. Charts
+ * are exempt: a break always moves above a chart.
  */
 const MIN_PAGE_FILL = 0.25;
 /**
  * The tallest a chart card may be, as a fraction of the page.
  *
- * The complement of MIN_PAGE_FILL, and that is the whole point of it: a card no
- * taller than this cannot reach either of pageBreak's escape hatches. It is
- * never taller than a page, and if it does cross a boundary it must begin more
- * than MIN_PAGE_FILL of the way down the page — so the break always moves and
- * the card always starts the next page whole. Charts that come out taller than
- * this are scaled down until they are not.
+ * A card no taller than a page can always start a page whole, so pageBreak
+ * never has to cut it. The rare chart that comes out taller is scaled down
+ * until it fits — the one case a chart prints below scale 1.
  */
-export const MAX_CARD_PAGE_FILL = 1 - MIN_PAGE_FILL;
+export const MAX_CARD_PAGE_FILL = 1;
 /**
  * Slack, in CSS px, taken off the height cap.
  *
- * pageBreak works in whole canvas pixels and floors the page height, so the cap
- * and the threshold it is the complement of can disagree by a fraction of a
- * pixel. A card sized to exactly the cap could fall a hair the wrong side of
- * MIN_PAGE_FILL and be split by that rounding alone.
+ * pageBreak works in whole canvas pixels and floors the page height, so a card
+ * sized to exactly a page could come out a fraction of a pixel taller than one
+ * and be split by that rounding alone.
  */
 const CARD_HEIGHT_SLACK_PX = 4;
 
@@ -150,16 +154,9 @@ const STYLE_PROPS = [
   'transform-origin',
 ];
 
-/** True when a chart host has finished drawing a real chart. */
+/** True when a chart host has settled: drawn, or drawn empty. */
 function chartIsDrawn(host: Element): boolean {
-  const root = (host as Element & { shadowRoot: ShadowRoot | null }).shadowRoot;
-  if (!root) return false;
-  // A loading spinner also renders a small <svg>, so size is the discriminator:
-  // the icon is ~16-22px, an actual chart is hundreds of px wide.
-  const drawn = Array.from(root.querySelectorAll('svg')).some(
-    (svg) => svg.getBoundingClientRect().width > 150,
-  );
-  return drawn && !/Loading/i.test(root.textContent ?? '');
+  return dcChartRenderState(host) !== 'pending';
 }
 
 /**
@@ -169,7 +166,10 @@ function chartIsDrawn(host: Element): boolean {
  * never finishes, and a stuck chart must not mean no PDF at all.
  */
 function whenChartsDrawn(root: HTMLElement): Promise<void> {
-  const hosts = Array.from(root.querySelectorAll(CHART_HOSTS));
+  // A chart in a hidden row is not printed, so it is not waited for.
+  const hosts = Array.from(root.querySelectorAll(CHART_HOSTS)).filter(
+    (host) => host.getClientRects().length > 0,
+  );
   if (hosts.length === 0) return Promise.resolve();
   if (hosts.every(chartIsDrawn)) return Promise.resolve();
 
@@ -220,26 +220,27 @@ function cloneWithComputedStyles(source: Element): Element {
  * that component drew.
  *
  * html2canvas cannot see into a shadow root, so without this every chart would
- * rasterize as an empty box. `original` supplies the live shadow content;
- * `clone` is the detached copy being prepared for rendering.
+ * rasterize as an empty box. `clone` is the mounted copy, whose chart hosts
+ * redrew themselves at the page width; `original` is the live panel, whose
+ * drawings stand in for any copy that did not finish.
  */
 function inlineCharts(clone: HTMLElement, original: HTMLElement) {
   const originalHosts = Array.from(original.querySelectorAll(CHART_HOSTS));
   const cloneHosts = Array.from(clone.querySelectorAll(CHART_HOSTS));
 
-  originalHosts.forEach((host, index) => {
+  originalHosts.forEach((original, index) => {
     const target = cloneHosts[index];
     if (!target) return;
+    // The copy redrew itself at the page width once mounted. A copy that did
+    // not settle in time falls back to the on-screen drawing.
+    const host = dcChartRenderState(target) === 'pending' ? original : target;
     const root = (host as Element & { shadowRoot: ShadowRoot | null })
       .shadowRoot;
     const content = root?.firstElementChild;
 
     // Two boxes: an outer one that flows in the document and reserves the
-    // scaled height, and an inner one held at the chart's natural width so it
-    // can be scaled up to fill the page. The chart is drawn at whatever width
-    // it happens to occupy on screen -- roughly half the card in the
-    // two-column grid -- and scaling the SVG is lossless, so this fills the
-    // page without asking the component to re-render.
+    // scaled height, and an inner one held at the drawing's own width, so a
+    // drawing that does not match the page can be scaled to it.
     const box = document.createElement('div');
     box.style.width = '100%';
     box.style.overflow = 'visible';
@@ -273,7 +274,8 @@ function inlineCharts(clone: HTMLElement, original: HTMLElement) {
 }
 
 /**
- * Scales each inlined chart up to the page width, once the stage is mounted.
+ * Scales each inlined chart toward the page width, up to MAX_CHART_SCALE, once
+ * the stage is mounted.
  *
  * Has to run after mounting: the scale factor needs the outer box's laid-out
  * width, and the reserved height needs the chart's rendered height, neither of
@@ -305,8 +307,9 @@ function applyChartScale(inner: HTMLElement, box: HTMLElement, factor: number) {
   // The transform does not affect layout, so the flow height must be reserved
   // explicitly or the chart overlaps whatever follows it.
   box.style.height = `${Math.round(inner.offsetHeight * factor)}px`;
-  // A chart held back by the height cap is narrower than its card. Center it,
-  // rather than leaving it pinned left against a ragged gutter.
+  // A chart held back by the height cap or MAX_CHART_SCALE is narrower than
+  // its card. Center it, rather than leaving it pinned left against a ragged
+  // gutter.
   const slack = box.clientWidth - inner.offsetWidth * factor;
   inner.style.marginLeft = slack > 1 ? `${Math.round(slack / 2)}px` : '0';
 }
@@ -386,14 +389,10 @@ function pageHeightFor(clone: HTMLElement): number {
 /**
  * The factor that fits a chart of `natural` width into `available` width.
  *
- * Scales in BOTH directions. An earlier version skipped any factor at or below
- * 1, on the theory that the card rules already handled an over-wide chart; they
- * do not, because the chart box is pinned to the chart's natural pixel width. A
- * chart drawn single-column on screen is wider than the page, so it was left
- * overhanging and the PDF cropped its right edge, shearing axis labels in half.
- *
- * Upscaling is capped so a small chart is not blown up absurdly; downscaling is
- * uncapped, because any amount of overflow is a crop.
+ * A chart redrawn at the page width comes out at 1. A fallback drawing wider
+ * than the page shrinks to fit, because any amount of overflow is a crop and
+ * the box is pinned to the drawing's pixel width; one narrower than the page
+ * is never blown up past MAX_CHART_SCALE.
  */
 export function chartScaleFactor(available: number, natural: number): number {
   if (!available || !natural) return 1;
@@ -416,6 +415,7 @@ function unbreakableBands(clone: HTMLElement): Band[] {
     bands.push({
       top: (rect.top - origin) * CANVAS_SCALE,
       bottom: (rect.bottom - origin) * CANVAS_SCALE,
+      isChart: el.classList.contains('dc-chart-card'),
     });
   });
   return bands.sort((a, b) => a.top - b.top);
@@ -425,6 +425,8 @@ function unbreakableBands(clone: HTMLElement): Band[] {
 export interface Band {
   top: number;
   bottom: number;
+  /** A chart is never split while it fits on a page; a table can be. */
+  isChart?: boolean;
 }
 
 /**
@@ -436,14 +438,12 @@ export interface Band {
  * falls inside a chart or a table, this moves the break up to that block's top
  * so the block starts the next page whole.
  *
- * Two cases deliberately fall through to the naive break: a block taller than
- * a page (it has to be split, there is nowhere else to put it), and a block
- * starting so close to the top of the page that moving the break would emit a
- * nearly empty page.
- *
- * A chart card can reach neither: fitCardsToPage caps it at MAX_CARD_PAGE_FILL
- * of the page precisely so it cannot. What is left here is for tables, which
- * have no scale factor to give.
+ * A block taller than a page falls through to the naive break: it has to be
+ * split, there is nowhere else to put it. A table starting so close to the
+ * top of the page that moving the break would emit a nearly empty page is
+ * split too. A chart is not: it moves to the next page whatever that leaves
+ * behind, and fitCardsToPage keeps every chart card within a page so it
+ * always can.
  */
 export function pageBreak(
   offset: number,
@@ -460,8 +460,51 @@ export function pageBreak(
   if (straddled.bottom - straddled.top > pageHeight) return naive;
 
   const shortened = straddled.top - offset;
-  if (shortened < pageHeight * MIN_PAGE_FILL) return naive;
+  // At or above the page top, the block already starts this page.
+  if (shortened <= 0) return naive;
+  if (!straddled.isChart && shortened < pageHeight * MIN_PAGE_FILL) {
+    return naive;
+  }
   return shortened;
+}
+
+/** The four sides, as they appear in CSS property names. */
+const SIDES = ['top', 'right', 'bottom', 'left'] as const;
+
+/**
+ * Takes the frames off the blocks in the mounted clone, so the document's
+ * content runs flush to the page margins.
+ *
+ * A block is any element bordered on all four sides: a chart's card, a boxed
+ * section. Its border goes, and so does its side padding, which only inset
+ * the content from a border that is no longer there. Tables keep their cell
+ * borders, which are the grid, not a frame. The clone's own sections lose
+ * their side padding too, since the page margin already insets them.
+ *
+ * Reads every computed style before writing any inline one, as
+ * flattenForPrint does.
+ */
+export function removeBlockFrames(clone: HTMLElement) {
+  const framed = Array.from(clone.querySelectorAll<HTMLElement>('*')).filter(
+    (el) => {
+      if (el.closest('table, .sr-only')) return false;
+      const computed = window.getComputedStyle(el);
+      return SIDES.every(
+        (side) =>
+          Number.parseFloat(computed.getPropertyValue(`border-${side}-width`)) >
+            0 && computed.getPropertyValue(`border-${side}-style`) !== 'none',
+      );
+    },
+  );
+  for (const el of framed) {
+    el.style.border = '0';
+    el.style.paddingLeft = '0';
+    el.style.paddingRight = '0';
+  }
+  for (const section of Array.from(clone.children) as HTMLElement[]) {
+    section.style.paddingLeft = '0';
+    section.style.paddingRight = '0';
+  }
 }
 
 /**
@@ -526,8 +569,10 @@ export function writePrintHeading(clone: HTMLElement, heading: string) {
     label.style.whiteSpace = 'normal';
     label.style.textOverflow = 'clip';
     label.style.overflow = 'visible';
-    label.style.fontSize = '18px';
-    label.style.lineHeight = '26px';
+    // Above the 22px section headings (Citations, Data gaps), so the
+    // document title tops the hierarchy.
+    label.style.fontSize = '26px';
+    label.style.lineHeight = '32px';
     label.style.fontWeight = '700';
     label.style.color = '#000000';
     const row = label.parentElement;
@@ -545,25 +590,58 @@ export function writePrintHeading(clone: HTMLElement, heading: string) {
  * Stacks every chart card in `clone` at the full page width.
  *
  * On screen a chart tile lays its rows out as a flex column and each row as a
- * grid, which can set charts side by side. Setting both to `display: block`
- * puts every card on a line of its own, spaced by the card's bottom margin. A
- * row hidden on screen is skipped, so it stays out of the layout.
+ * grid, which can set charts side by side, and an answer section sets its
+ * stats beside its chart. Setting all of them to `display: block` puts every
+ * block on a line of its own at the full width, spaced by the card's bottom
+ * margin. A row hidden on screen is skipped, so it stays out of the layout.
  */
 export function stackChartsForPrint(clone: HTMLElement) {
   clone
     .querySelectorAll<HTMLElement>(
-      '.dc-charts-container, .dc-charts-row:not(.hidden)',
+      '.dc-charts-container, .dc-charts-row:not(.hidden), .answer-pair',
     )
     .forEach((layout) => {
       layout.style.display = 'block';
     });
 }
 
-/** Turns the heading into a filesystem-safe basename. */
-function fileNameFor(heading: string): string {
+/** The rule between the document's parts. */
+const RULE_STYLE =
+  'border:0;border-top:1px solid #DADCE0;margin:8px 0;height:0';
+
+/**
+ * Draws a horizontal rule under the heading and before every section after the
+ * first block, so the parts of the document read apart once their on-screen
+ * frames are gone.
+ */
+export function addRulesForPrint(clone: HTMLElement) {
+  const rule = () => {
+    const hr = document.createElement('hr');
+    hr.setAttribute('style', RULE_STYLE);
+    return hr;
+  };
+  clone.querySelector('.print-heading')?.parentElement?.after(rule());
+  clone.querySelectorAll('section').forEach((section) => {
+    if (section.parentElement?.closest('section')) return;
+    if (section.previousElementSibling) section.before(rule());
+  });
+}
+
+/**
+ * Turns the heading into a filesystem-safe basename.
+ *
+ * Letters and digits of any script are kept; Latin accents are dropped so
+ * "México" reads "mexico" rather than "m-xico".
+ */
+export function fileNameFor(heading: string): string {
   const slug = heading
+    .normalize('NFD')
+    // Only Latin accents fold; other scripts' marks (Japanese dakuten, Hindi
+    // vowel signs) are part of the word.
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
   return `${slug || 'data-commons-answer'}.pdf`;
@@ -655,16 +733,25 @@ async function renderToPdf(
     card.style.marginBottom = '16px';
   });
   stackChartsForPrint(clone);
-
-  inlineCharts(clone, target);
+  addRulesForPrint(clone);
 
   stage.appendChild(clone);
   document.body.appendChild(stage);
-  flattenForPrint(clone);
-  scaleChartsToWidth(stage);
-  fitCardsToPage(stage, pageHeightFor(clone));
 
   try {
+    // Before the charts draw: the padding it removes widens the room they
+    // draw into.
+    removeBlockFrames(clone);
+    // The copied chart elements render afresh once mounted, at the width the
+    // page gives them, so they print at scale 1.
+    await whenChartsDrawn(clone);
+    inlineCharts(clone, target);
+    flattenForPrint(clone);
+    // Again, for the frames the inlined charts brought with them.
+    removeBlockFrames(clone);
+    scaleChartsToWidth(stage);
+    fitCardsToPage(stage, pageHeightFor(clone));
+
     const canvas = await html2canvas(clone, {
       scale: CANVAS_SCALE,
       backgroundColor: '#ffffff',

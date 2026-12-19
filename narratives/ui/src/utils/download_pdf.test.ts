@@ -9,12 +9,16 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  addRulesForPrint,
   type Band,
   cardShrinkFactor,
   chartScaleFactor,
+  fileNameFor,
   flattenForPrint,
   MAX_CARD_PAGE_FILL,
+  MAX_CHART_SCALE,
   pageBreak,
+  removeBlockFrames,
   stackChartsForPrint,
   writePrintHeading,
 } from '@/src/utils/download_pdf';
@@ -24,7 +28,11 @@ const PAGE = 2000;
 const CANVAS = 10000;
 
 describe('chartScaleFactor', () => {
-  it('shrinks a chart that is wider than the page', () => {
+  it('prints a chart redrawn at the page width at scale 1', () => {
+    expect(chartScaleFactor(717, 717)).toBe(1);
+  });
+
+  it('shrinks a fallback drawing that is wider than the page', () => {
     // The reported crop: a single-column chart drawn at 784px on screen, into
     // a 717px page. Left unscaled, its right edge ran off the page.
     const factor = chartScaleFactor(717, 784);
@@ -32,24 +40,15 @@ describe('chartScaleFactor', () => {
     expect(784 * factor).toBeCloseTo(717, 5);
   });
 
-  it('grows a chart that is narrower than the page', () => {
-    // Two-column layout: the chart occupies about half the card.
-    const factor = chartScaleFactor(717, 379);
-    expect(717 / 379).toBeGreaterThan(1);
-    expect(379 * factor).toBeCloseTo(717, 5);
-  });
-
-  it('caps how far a small chart is blown up', () => {
-    expect(chartScaleFactor(717, 100)).toBe(2);
+  it('never blows up a fallback drawing narrower than the page', () => {
+    // Two-column layout: the drawing is about half the page wide.
+    expect(chartScaleFactor(717, 379)).toBe(MAX_CHART_SCALE);
+    expect(MAX_CHART_SCALE).toBe(1);
   });
 
   it('never caps shrinking — any overflow is a crop', () => {
     const factor = chartScaleFactor(717, 5000);
     expect(5000 * factor).toBeCloseTo(717, 5);
-  });
-
-  it('leaves the chart alone when it already fits exactly', () => {
-    expect(chartScaleFactor(717, 717)).toBe(1);
   });
 
   it('falls back to 1 on a zero measurement rather than dividing by zero', () => {
@@ -84,11 +83,17 @@ describe('pageBreak', () => {
     expect(pageBreak(0, PAGE, CANVAS, [tall])).toBe(PAGE);
   });
 
-  it('splits rather than emitting a nearly empty page', () => {
-    // A chart starting 100px into a 2000px page. Breaking there would leave a
+  it('splits a table rather than emitting a nearly empty page', () => {
+    // A table starting 100px into a 2000px page. Breaking there would leave a
     // page that is 5% full, which reads worse than the split it avoids.
     const early: Band = { top: 100, bottom: 2500 };
     expect(pageBreak(0, PAGE, CANVAS, [early])).toBe(PAGE);
+  });
+
+  it('moves a chart to the next page however empty that leaves this one', () => {
+    // Same start, but a chart: it is never cut while it fits on a page.
+    const early: Band = { top: 100, bottom: 2050, isChart: true };
+    expect(pageBreak(0, PAGE, CANVAS, [early])).toBe(100);
   });
 
   it('moves the break when the page is filled past the threshold', () => {
@@ -153,32 +158,18 @@ describe('cardShrinkFactor', () => {
 });
 
 describe('the height cap and the page break together', () => {
-  // The two halves of the fix only work as a pair: capping the card height is
-  // what puts pageBreak's two fall-throughs — a block taller than a page, and
-  // a block starting too near the top of one — out of reach for a chart.
-  it('never splits a capped card, wherever on the page it lands', () => {
+  // Capping a chart card at a page is what keeps pageBreak's one fall-through
+  // for a chart — a block taller than a page — out of reach.
+  it('never splits a capped chart card, wherever on the page it lands', () => {
     const height = Math.floor(PAGE * MAX_CARD_PAGE_FILL);
     for (let top = 0; top <= PAGE; top += 7) {
-      const card: Band = { top, bottom: top + height };
+      const card: Band = { top, bottom: top + height, isChart: true };
       const boundary = pageBreak(0, PAGE, CANVAS, [card]);
       const split = card.top < boundary && card.bottom > boundary;
       expect(split, `card at ${top}-${card.bottom} split at ${boundary}`).toBe(
         false,
       );
     }
-  });
-
-  it('splits an uncapped card, which is the bug the cap exists to prevent', () => {
-    // The reported defect, as arithmetic. A two-column chart upscaled to fill a
-    // single-column page came out at 92% of a page; landing a fifth of the way
-    // down, it crossed the boundary, and the break could not be moved without
-    // emitting a page a fifth full. So the chart was sliced instead.
-    const top = Math.floor(PAGE * 0.2);
-    const card: Band = { top, bottom: top + Math.floor(PAGE * 0.92) };
-    const boundary = pageBreak(0, PAGE, CANVAS, [card]);
-    expect(card.top < boundary && card.bottom > boundary).toBe(true);
-    // The cap would have brought that same card back under the boundary.
-    expect(top + PAGE * MAX_CARD_PAGE_FILL).toBeLessThanOrEqual(PAGE);
   });
 });
 
@@ -256,6 +247,8 @@ describe('writePrintHeading', () => {
     const label = root.querySelector<HTMLElement>('.print-heading');
     expect(label?.textContent).toBe('Life expectancy in Japan and Germany');
     expect(label?.parentElement?.style.height).toBe('auto');
+    // Larger than the 22px section headings it sits above.
+    expect(label?.style.fontSize).toBe('26px');
   });
 });
 
@@ -322,5 +315,97 @@ describe('stackChartsForPrint', () => {
       'none',
     );
     expect(root.querySelector<HTMLElement>('#shown')?.style.display).toBe('');
+  });
+});
+
+describe('fileNameFor', () => {
+  it('drops Latin accents and keeps other scripts whole', () => {
+    // Test: File names for headings outside ASCII.
+    // Situation: An accented Spanish heading, Japanese and Hindi ones whose
+    //   words carry combining marks, and one with no letters at all.
+    // Expectation: Latin accents fold, other scripts keep their marks, and
+    //   an empty slug falls back to the default name.
+    expect(fileNameFor('Población de México')).toBe('poblacion-de-mexico.pdf');
+    expect(fileNameFor('日本のガス')).toBe('日本のガス.pdf');
+    expect(fileNameFor('भारत की जनसंख्या')).toBe('भारत-की-जनसंख्या.pdf');
+    expect(fileNameFor('?!')).toBe('data-commons-answer.pdf');
+  });
+});
+
+describe('removeBlockFrames', () => {
+  it('unframes blocks and their sections, but keeps table borders', () => {
+    // Test: Borders and side padding in the PDF.
+    // Situation: A padded section holding a bordered, padded block, a box
+    //   bordered on one side only, and a table with bordered cells.
+    // Expectation: The block loses its border and side padding, the section
+    //   its side padding; the one-sided rule and the cell borders stay.
+    const frame =
+      'border-top:1px solid #000;border-right:1px solid #000;' +
+      'border-bottom:1px solid #000;border-left:1px solid #000;';
+    const root = document.createElement('div');
+    root.innerHTML = `
+      <div id="section" style="padding-left:24px;padding-right:24px">
+        <div id="block" style="${frame}padding-left:16px;padding-right:16px;padding-top:8px"></div>
+        <div id="rule" style="border-bottom:1px solid #000"></div>
+        <table><tbody><tr><td id="cell" style="${frame}"></td></tr></tbody></table>
+      </div>
+    `;
+    document.body.appendChild(root);
+    removeBlockFrames(root);
+    root.remove();
+
+    const byId = (id: string) => root.querySelector<HTMLElement>(`#${id}`);
+    expect(byId('block')?.style.borderTopWidth).toBe('0px');
+    expect(byId('block')?.style.paddingLeft).toBe('0px');
+    expect(byId('block')?.style.paddingTop).toBe('8px');
+    expect(byId('section')?.style.paddingRight).toBe('0px');
+    expect(byId('rule')?.style.borderBottom).toBe('1px solid #000');
+    expect(byId('cell')?.style.borderLeftWidth).toBe('1px');
+  });
+});
+
+describe('stackChartsForPrint on answer sections', () => {
+  it('stacks the stats of a section above its chart at the full width', () => {
+    // Test: Answer section layout in the PDF.
+    // Situation: A section row that sets its stats beside its chart.
+    // Expectation: The row is set to block layout.
+    const root = document.createElement('div');
+    root.innerHTML = '<div class="answer-pair" style="display: grid"></div>';
+
+    stackChartsForPrint(root);
+
+    expect(root.querySelector<HTMLElement>('.answer-pair')?.style.display).toBe(
+      'block',
+    );
+  });
+});
+
+describe('addRulesForPrint', () => {
+  it('rules off the heading and every section after the first block', () => {
+    // Test: Horizontal rules in the PDF.
+    // Situation: A heading row, then a body opening with a section, a
+    //   paragraph, and a section holding a nested section.
+    // Expectation: One rule under the heading row and one before the second
+    //   top-level section; none before the first, which opens the body, and
+    //   none before the nested one.
+    const root = document.createElement('div');
+    root.innerHTML = `
+      <div id="row"><span class="print-heading">Title</span></div>
+      <div id="body">
+        <section id="first"></section>
+        <p>Text</p>
+        <section id="second"><p>Lead</p><section id="nested"></section></section>
+      </div>
+    `;
+
+    addRulesForPrint(root);
+
+    const tagBefore = (id: string) =>
+      root.querySelector(`#${id}`)?.previousElementSibling?.tagName;
+    expect(root.querySelector('#row')?.nextElementSibling?.tagName).toBe('HR');
+    expect(tagBefore('first')).toBeUndefined();
+    expect(tagBefore('second')).toBe('HR');
+    expect(tagBefore('nested')).toBe('P');
+    expect(root.querySelectorAll('hr')).toHaveLength(2);
   });
 });
