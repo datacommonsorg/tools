@@ -22,4 +22,4 @@
  * Gates the answer panel's PDF export controls. While false, the controls do
  * not render and the bundler drops the export code from the build.
  */
-export const IS_PDF_EXPORT_ENABLED = true;
+export const IS_PDF_EXPORT_ENABLED = false;
