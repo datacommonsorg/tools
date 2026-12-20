@@ -231,13 +231,15 @@ _DIRECTIVES: Mapping[QueryPattern, Directive] = {
             "last chart when the two tables can be charted together, as "
             "that section describes; otherwise write no scatter and no "
             "sentences leading to one. Say in plain words what the figures "
-            "show and name "
-            "the notable exception, without naming any place's ranking "
-            "twice, and say once, inside that finding, that it compares the "
-            "places side by side rather than measuring a correlation or "
-            "causal link. Claim no strength of association and no cause, "
-            "and never open with a remark about what was or was not "
-            "computed."
+            "show and name the notable exception, without naming any place's "
+            "ranking twice. State clearly in the opening or finding that the "
+            "side-by-side comparison does not measure a statistical "
+            "correlation and does not establish causation or show that one "
+            "measure causes the other, even when the question asks only to "
+            "compare them. Use measured tendency wording and avoid strong "
+            'coupling idioms such as "go hand in hand" or "closely tied". '
+            "Claim no strength of association and no cause, and never open "
+            "with a remark about what was or was not computed."
         ),
     ),
     "composition": Directive(
@@ -360,10 +362,13 @@ _NAMED_PLACE_CORRELATION_SYNTHESIS = (
     "in plain words how the indicators move together across the places and "
     "name the leading place, then name the notable exception, or the place "
     "at the bottom when nothing breaks the pattern. Name the source in the "
-    "opening, and say once, inside the finding, that it compares the places "
-    "side by side rather than measuring a correlation or causal link. Claim "
-    "no strength or direction of association beyond what those figures "
-    "show, and no cause."
+    "opening, and state clearly in the opening or finding that the "
+    "side-by-side comparison does not measure a statistical correlation and "
+    "does not establish causation or show that one measure causes the other, "
+    "even when the question asks only to compare them. Use measured tendency "
+    'wording and avoid strong coupling idioms such as "go hand in hand" or '
+    '"closely tied". Claim no strength or direction of association beyond '
+    "what those figures show, and no cause."
 )
 
 # Replaces the `correlation` synthesis directive when no fetched table covers
@@ -374,10 +379,13 @@ _SINGLE_PLACE_CORRELATION_SYNTHESIS = (
     "for one place over time: an opening that names the source and says "
     "how each indicator moved over the period the digest's changes cover, "
     "then each indicator's own section heading, short list, and chart, "
-    "never one list for both. Say once, inside the opening, that it sets "
-    "the two histories side by side rather than measuring a correlation or "
-    "causal link. Claim no strength or direction of association beyond what "
-    "those figures show, and no cause."
+    "never one list for both. State clearly in the opening that placing "
+    "the two histories side by side does not measure a statistical "
+    "correlation and does not establish causation or show that one measure "
+    "causes the other, even when the question asks only to compare them. "
+    "Use measured tendency wording and avoid strong coupling idioms such as "
+    '"go hand in hand" or "closely tied". Claim no strength or direction of '
+    "association beyond what those figures show, and no cause."
 )
 
 # Appended when the query compares a few named places side by side.

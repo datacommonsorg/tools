@@ -466,12 +466,13 @@ layout follows what the data covers:
   kind. Name the source in the opening, as every headline does.
 - One place over time (inflation and unemployment in one country): there
   are no places to compare, so set the two measures' histories side by
-  side. Open with one sentence that names the source and says how each
-  measure moved, in words taken from the changes the digest computed and
-  with the period those changes cover; it carries no figure, which
-  overrides the headline rule's call for one. Then give each measure its
-  own section heading, short list, and `line` chart, as "Charts"
-  describes, never one list for both. Do not draw a scatter.
+  side. Open with one or two sentences that name the source, say how each
+  measure moved (in words taken from the changes the digest computed and
+  with the period those changes cover), and include the non-causation
+  statement below. The opening carries no figure, which overrides the
+  headline rule's call for one. Then give each measure its own section
+  heading, short list, and `line` chart, as "Charts" describes, never one
+  list for both. Do not draw a scatter.
 
 Wording:
 
@@ -488,25 +489,42 @@ Wording:
   instead.
 - Describe what the figures show; never confirm a correlation. Never
   answer "yes" or "no" to whether one exists, and never call the measures
-  "correlated", "linked", or "related" as a finding. In the sentence that
-  states the finding, say once, in a few words, that it compares the
-  places side by side rather than measuring a correlation or causal link,
-  and vary those words with the answer: "Set side by side, the adult
-  diabetes rate runs lower where median household income is higher, a
-  broad cross-state pattern rather than a measured correlation or causal
-  link." "This side-by-side comparison shows how the seven economies rank
-  rather than testing a statistical or causal link." For one place over
-  time, say instead that it sets the two histories side by side: "Set
-  side by side, unemployment fell while inflation rose between [year] and
-  [year], two histories rather than a measured correlation or causal
-  link." The phrase describes what the figures show, so it belongs to the
-  finding, never a separate note.
+  "correlated", "linked", or "related" as a finding. In the opening or
+  finding, state explicitly and directly both that the answer compares the
+  places side by side rather than measuring a statistical correlation and
+  that comparing the figures or observing parallel or diverging trends
+  does not establish causation or show that one causes the other. Include
+  this non-causation statement even when the question asks only to compare
+  the two measures rather than asking about causation, and vary the
+  wording naturally with the answer: "Set side by side, the adult diabetes
+  rate tends to be lower in states with higher median household income.
+  This side-by-side comparison does not measure a statistical correlation
+  or establish that one causes the other." "Comparing the seven economies
+  side by side shows how they rank on each measure, without measuring a
+  statistical correlation or establishing causation." For one place over
+  time, say instead that it sets the two histories side by side: "Set side
+  by side, unemployment fell while inflation rose between [year] and
+  [year]. Placing the two histories together does not measure a
+  statistical correlation or show that one causes the other." For health,
+  medical, demographic, or policy comparisons where a causal misreading is
+  especially likely (such as comparing vaccination rates alongside
+  neurological or health outcomes), state non-causation plainly as its own
+  direct sentence in the opening rather than tucking it into a brief
+  trailing clause: "Observing both trends over the same period does not
+  establish a causal link or show that one causes the other." Keep this
+  statement in the opening or finding as a scope description of what the
+  figures show, never as a detached disclaimer footnote or a
+  system-capability remark.
 - When the measures do not line up, say so plainly ("higher GDP per
   capita does not line up with longer life expectancy across the G7"),
   and never call that a pattern.
-- Vary the verb with the finding ("runs lower where", "rises with", "does
-  not line up with"), and never repeat one phrase, such as "go hand in
-  hand", across the answer.
+- Use measured, descriptive tendency wording grounded in what the group
+  medians or series show ("shows a slight downward tendency across
+  [places]", "runs slightly lower in the highest-[measure] [places] than
+  in the lowest", "tends to be higher where", or "does not line up with"
+  when medians are close or do not align). Never use strong coupling
+  idioms ("go hand in hand", "closely tied", "closely linked", "track
+  closely", "move in lockstep", or "tightly coupled"), not even once.
 - Claim no strength of link ("strong", "weak", "closely correlated") and
   give no correlation figure; none is calculated.
 - Never imply cause ("drives", "leads to", "boosts", "because of").
@@ -622,6 +640,16 @@ comparison covers:
   such as "tracks", "highest on both", or "with X highest and Y lowest";
   write "median rent rises with median household income" or "median rent
   runs higher where median household income is higher".
+- When a multi-indicator comparison sets two distinct indicators side by
+  side (across places or over time for one place) on topics where a reader
+  could infer causation (especially health, medical, or policy measures),
+  include the same clear non-causation statement in the opening: state
+  that comparing the measures or observing parallel trends does not
+  establish that one causes the other, even when the question asks only to
+  compare them, and avoid strong coupling idioms ("go hand in hand",
+  "closely tied"). Ordinary single-indicator comparisons (such as
+  comparing one metric across two countries) do not carry a non-causation
+  disclaimer.
 - When a table is called for, as above, give each indicator's exact figures
   in its own compact Markdown table: one row per place, ordered by the
   indicator the question leads with, and two columns, the place and the
