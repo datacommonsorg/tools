@@ -1415,7 +1415,6 @@ async def test_an_empty_candidate_keeps_its_finish_reason(
         "PROHIBITED_CONTENT",
         "BLOCKLIST",
         "SPII",
-        # Vertex AI only; not a `types.FinishReason` member in google-genai.
         "MODEL_ARMOR",
     ],
 )
@@ -2774,3 +2773,25 @@ async def test_mid_stream_block_preserves_cached_tokens_and_earlier_tier(
             traffic_type="ON_DEMAND",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_client_disables_implicit_sdk_retries_on_transient_errors(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Single-attempt HTTP behavior after setting `HttpRetryOptions`.
+    # Situation: The upstream Gemini endpoint returns HTTP 503 for a standard
+    #   `async_gemini_request` call.
+    # Expectation: The SDK client is constructed with
+    #   `HttpRetryOptions(attempts=1)`, exactly one HTTP request is sent (no
+    #   hidden SDK retry), and a retryable `GeminiError` is raised.
+    gemini.respond(_answer(503, json_body={"error": {"message": "busy"}}))
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_request(_MESSAGES, "", _MODEL)
+
+    assert raised.value.is_retryable is True
+    assert len(gemini.sent) == 1
+    assert gemini.constructions[0][
+        "http_options"
+    ].retry_options == types.HttpRetryOptions(attempts=1)

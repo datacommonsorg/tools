@@ -28,15 +28,15 @@ dependencies = [
     "fastapi>=0.141",
     "google-auth>=2.58",
     "google-cloud-secret-manager>=2.20",
-    "google-genai>=1.0",
+    "google-genai>=3.12",
     "httpx>=0.28",
     "httpx2>=2.13",
     "mcp>=2.2",
     "opentelemetry-instrumentation-fastapi>=0.66b0",
-    "opentelemetry-instrumentation-google-genai>=1.2b0",
+    "opentelemetry-instrumentation-google-genai>=1.4b0",
     "opentelemetry-instrumentation-httpx>=0.66b0",
     "opentelemetry-sdk>=1.45",
-    "opentelemetry-util-genai>=1.2b0",
+    "opentelemetry-util-genai>=1.4b0",
     "pydantic-settings>=2.15",
     "python-dotenv>=1.2",
     "requests>=2.32",
@@ -122,12 +122,3 @@ explicit_package_bases = true
 [tool.pytest.ini_options]
 testpaths = ["src", "../deploy"]
 python_files = ["*_test.py"]
-filterwarnings = [
-    # google-genai 2.25.0 references typing._UnionGenericAlias, deprecated
-    # in Python 3.14. Remove when the SDK stops using it.
-    "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google.genai.types",
-    # Vertex AI reports a Model Armor response block as finishReason
-    # MODEL_ARMOR, which google-genai 2.25.0 does not define; the SDK warns
-    # when it parses the value. Remove when the SDK adds the member.
-    "ignore:MODEL_ARMOR is not a valid FinishReason:UserWarning:google.genai._common",
-]
