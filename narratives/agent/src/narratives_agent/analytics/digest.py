@@ -18,10 +18,11 @@ computed metrics, or a `RefusedScriptResult` carrying the reason a
 precondition failed. Both carry cohort coverage, source provenance, and
 caveats. `AnalysisDigest` aggregates the results for a turn, assigns 1-based
 citation numbers to all distinct sources, and renders the digest as either
-plain JSON (`to_dict`) or rounded text for the synthesis prompt
-(`format_for_prompt`). The module also holds the small formatters the
-scripts share when they build caveats (`format_percent`, `conjugate_have`,
-and `format_place_names`).
+plain JSON (`to_dict`) or compact text for the synthesis prompt
+(`format_for_prompt`), preserving numeric precision after stripping
+floating-point noise and redundant `.0` suffixes on integers. The module also
+holds the small formatters the scripts share when they build caveats
+(`format_percent`, `conjugate_have`, and `format_place_names`).
 """
 
 import json
@@ -78,44 +79,51 @@ type RefusalReason = (
 )
 
 
-# In prompt text, floats with magnitude >= 1 are rounded to 2 decimal places,
-# and smaller non-zero floats are rounded to 3 significant digits.
-_PROMPT_DECIMALS = 2
 # Percentages in caveats keep up to this many decimals.
 _PERCENT_DECIMALS = 2
-_PROMPT_SMALL_SIGNIFICANT_DIGITS = 3
+# Non-integer floats below `_PROMPT_NORMALIZE_MAX` are formatted to this many
+# significant digits to strip IEEE-754 binary artifacts without rounding away
+# precision needed by the UI's single display-rounding pass.
+_PROMPT_SIGNIFICANT_DIGITS = 12
+# Non-integer floats at or above 10^9 pass through unchanged so integer digits
+# are never truncated by significant-digit formatting.
+_PROMPT_NORMALIZE_MAX = 1e9
 # Whole-number floats below 10^15 are converted to `int` in prompt text;
 # larger floats stay in scientific notation because IEEE-754 double precision
 # cannot represent every integer digit above 2^53.
 _MAX_INTEGER_FLOAT = 1e15
 
 
-def _display_value(value: JsonValue) -> JsonValue:
-    """Recursively rounds floats in `value` for display in the synthesis prompt.
+def _normalize_prompt_value(value: JsonValue) -> JsonValue:
+    """Recursively normalizes floats in `value` for the synthesis prompt.
 
-    Rounds floats with magnitude >= 1 to `_PROMPT_DECIMALS` decimal places and
-    smaller non-zero floats to `_PROMPT_SMALL_SIGNIFICANT_DIGITS` significant
-    digits. Whole-number floats below `_MAX_INTEGER_FLOAT` are converted to
-    `int` so they render without a trailing `.0`.
+    Preserves underlying numeric precision so the UI performs the single
+    display-rounding pass. Exact whole-number floats below `_MAX_INTEGER_FLOAT`
+    convert to `int` to drop trailing `.0` suffixes. Non-integer floats below
+    `_PROMPT_NORMALIZE_MAX` are cleaned to `_PROMPT_SIGNIFICANT_DIGITS`
+    significant digits to strip IEEE-754 binary noise, converting to `int` when
+    normalization yields a whole number. Larger non-integer floats pass through
+    unchanged so integer digits are never truncated.
     """
     if isinstance(value, dict):
-        return {key: _display_value(item) for key, item in value.items()}
+        return {
+            key: _normalize_prompt_value(item) for key, item in value.items()
+        }
     if isinstance(value, list):
-        return [_display_value(item) for item in value]
-    if not isinstance(value, float):
-        return value
-    if not math.isfinite(value):
+        return [_normalize_prompt_value(item) for item in value]
+    if not isinstance(value, float) or not math.isfinite(value):
         return value
     magnitude = abs(value)
     if magnitude == 0.0:
         return 0
-    if magnitude >= 1.0:
-        rounded = round(value, _PROMPT_DECIMALS)
-    else:
-        rounded = float(f"{value:.{_PROMPT_SMALL_SIGNIFICANT_DIGITS}g}")
-    if rounded.is_integer() and abs(rounded) < _MAX_INTEGER_FLOAT:
-        return int(rounded)
-    return rounded
+    if value.is_integer() and magnitude < _MAX_INTEGER_FLOAT:
+        return int(value)
+    if magnitude >= _PROMPT_NORMALIZE_MAX:
+        return value
+    cleaned = float(f"{value:.{_PROMPT_SIGNIFICANT_DIGITS}g}")
+    if cleaned.is_integer() and abs(cleaned) < _MAX_INTEGER_FLOAT:
+        return int(cleaned)
+    return cleaned
 
 
 def format_scaling_factor(value: float) -> str:
@@ -518,10 +526,11 @@ class AnalysisDigest:
         metadata line (unit, scaling factor, coverage, and citation label), an
         optional `cite by variable:` line when a multi-variable step's
         variables carry distinct citations, methodology, a single-line JSON
-        metrics object with floats rounded to display precision, and any
+        metrics object whose floats keep their precision after stripping
+        floating-point representation noise and integer `.0` suffixes, and any
         caveats. Appends the numbered `"Sources:"` and `"Missing data:"`
-        sections at the end. Only prompt text is rounded; `to_dict` preserves
-        full floating-point precision.
+        sections at the end. Display rounding is performed in the UI; `to_dict`
+        preserves raw floating-point values without normalization.
         """
         lines = self._list_result_lines()
         if self.sources:
@@ -570,7 +579,7 @@ def _format_result(
         lines.append(f"  method: {result.provenance.methodology}")
     if result.status == "ok":
         metrics = json.dumps(
-            _display_value(json_safe(result.metrics)),
+            _normalize_prompt_value(json_safe(result.metrics)),
             separators=(",", ":"),
             sort_keys=False,
         )

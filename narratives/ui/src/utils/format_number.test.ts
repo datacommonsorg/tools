@@ -16,6 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  computeColumnNumericPrecision,
   formatNumericToken,
   isNeutralText,
   isNumericText,
@@ -135,6 +136,108 @@ describe('formatNumericToken', () => {
     expect(formatNumericToken('84.0412195122')?.full).toBe('84.0412195122');
     expect(formatNumericToken('1234567.89')?.full).toBe('1,234,567.89');
   });
+
+  it('rounds sub-1 values once from full precision', () => {
+    // Test: Single-layer rounding of sub-1 figures previously affected by
+    //   3-significant-digit pre-rounding.
+    // Situation: Full-precision sub-1 figures whose third decimal digit rounds
+    //   up to 5 under 3-significant-digit pre-rounding, plus a value whose
+    //   third decimal digit is 5.
+    // Expectation: Each figure rounds directly to two decimal places while
+    //   retaining the unrounded original in `full`.
+    expect(formatNumericToken('0.3847712972')).toEqual({
+      display: '0.38',
+      full: '0.3847712972',
+    });
+    expect(formatNumericToken('0.87489')).toEqual({
+      display: '0.87',
+      full: '0.87489',
+    });
+    expect(formatNumericToken('0.87454')).toEqual({
+      display: '0.87',
+      full: '0.87454',
+    });
+    expect(formatNumericToken('0.2450473')).toEqual({
+      display: '0.25',
+      full: '0.2450473',
+    });
+  });
+});
+
+describe('computeColumnNumericPrecision', () => {
+  it('returns zero decimals for a pure integer column', () => {
+    // Test: Precision of an integer-only column.
+    // Situation: All cells hold grouped whole numbers below compaction range.
+    // Expectation: Both uncompacted and compacted decimal counts are 0.
+    expect(computeColumnNumericPrecision(['93,658', '89,212'])).toEqual({
+      decimals: 0,
+      compactedDecimals: 0,
+    });
+  });
+
+  it('preserves one-decimal precision for a single-decimal column', () => {
+    // Test: Precision of a 1-decimal column mixed with whole numbers.
+    // Situation: Cells hold at most one decimal place.
+    // Expectation: Uncompacted precision is 1 and compacted precision is 0.
+    expect(computeColumnNumericPrecision(['5.6', '5.4', '5'])).toEqual({
+      decimals: 1,
+      compactedDecimals: 0,
+    });
+  });
+
+  it('caps mixed sub-1 and multi-decimal columns at two decimals', () => {
+    // Test: Precision of a mixed-decimal column containing placeholders.
+    // Situation: Cells include 2-decimal values, 1-decimal values, integers,
+    //   long sub-1 decimals, sub-threshold values, and "N/A".
+    // Expectation: Neutral placeholders are ignored and uncompacted precision
+    //   caps at 2.
+    expect(
+      computeColumnNumericPrecision([
+        '16.39',
+        '8.2',
+        '2',
+        '0.3847712972',
+        '0.00313',
+        'N/A',
+      ]),
+    ).toEqual({ decimals: 2, compactedDecimals: 0 });
+  });
+
+  it('computes compacted precision separately for million-scale values', () => {
+    // Test: Precision of compacted columns and mixed-scale columns.
+    // Situation: A mixed-precision compacted column, a whole-unit compacted
+    //   column, and a column mixing a compacted value with an uncompacted
+    //   integer.
+    // Expectation: Compacted precision reflects the trimmed compacted decimals
+    //   without inflating uncompacted integer precision.
+    expect(
+      computeColumnNumericPrecision(['1,234,567', '2,500,000', '1,000,000']),
+    ).toEqual({ decimals: 0, compactedDecimals: 2 });
+    expect(computeColumnNumericPrecision(['1,000,000', '2,000,000'])).toEqual({
+      decimals: 0,
+      compactedDecimals: 0,
+    });
+    expect(computeColumnNumericPrecision(['1,234,567', '950,000'])).toEqual({
+      decimals: 0,
+      compactedDecimals: 2,
+    });
+    expect(computeColumnNumericPrecision(['2,500,000', '1,000,000'])).toEqual({
+      decimals: 0,
+      compactedDecimals: 1,
+    });
+  });
+
+  it('ignores non-numeric range strings passed directly', () => {
+    // Test: Defensive cell classification for direct callers.
+    // Situation: A caller passes a hyphenated range containing decimals
+    //   alongside an integer.
+    // Expectation: The range string is ignored so uncompacted precision stays
+    //   0.
+    expect(computeColumnNumericPrecision(['2020.5-2023.75', '100'])).toEqual({
+      decimals: 0,
+      compactedDecimals: 0,
+    });
+  });
 });
 
 describe('splitFormattedNumbers', () => {
@@ -192,6 +295,76 @@ describe('splitFormattedNumbers', () => {
     // Situation: An ISO date in prose.
     // Expectation: Untouched.
     expect(splitFormattedNumbers('2023-01-15')).toEqual(['2023-01-15']);
+  });
+
+  it('pads uncompacted table values as plain text without tooltips', () => {
+    // Test: Padded-only formatting under column precision.
+    // Situation: Uncompacted values with fewer decimals than the column
+    //   precision, including exact zero, negative zero, thousands grouping,
+    //   currency symbols, percent signs, and 1-decimal precision.
+    // Expectation: Each value is padded to the column precision and merged
+    //   into a single plain string segment rather than a `FormattedNumber`.
+    const twoDecimals = { decimals: 2, compactedDecimals: 0 };
+    expect(splitFormattedNumbers('8.2', twoDecimals)).toEqual(['8.20']);
+    expect(splitFormattedNumbers('2', twoDecimals)).toEqual(['2.00']);
+    expect(splitFormattedNumbers('0', twoDecimals)).toEqual(['0.00']);
+    expect(splitFormattedNumbers('-0', twoDecimals)).toEqual(['0.00']);
+    expect(splitFormattedNumbers('-0.0', twoDecimals)).toEqual(['0.00']);
+    expect(splitFormattedNumbers('-8.2', twoDecimals)).toEqual(['-8.20']);
+    expect(splitFormattedNumbers('1,234', twoDecimals)).toEqual(['1,234.00']);
+    expect(splitFormattedNumbers('$12.5', twoDecimals)).toEqual(['$12.50']);
+    expect(splitFormattedNumbers('12.5%', twoDecimals)).toEqual(['12.50%']);
+    expect(
+      splitFormattedNumbers('5', { decimals: 1, compactedDecimals: 0 }),
+    ).toEqual(['5.0']);
+  });
+
+  it('keeps tooltips on shortened and compacted values under column precision', () => {
+    // Test: Shortened and compacted tokens with column precision.
+    // Situation: A long sub-1 value, a below-threshold value, and compacted
+    //   magnitudes in a 2-decimal compacted column.
+    // Expectation: Shortened values emit `FormattedNumber` objects with the
+    //   unrounded `full` string, and compacted values pad trailing zeros to
+    //   `compactedDecimals`.
+    const twoDecimals = { decimals: 2, compactedDecimals: 0 };
+    const twoCompacted = { decimals: 0, compactedDecimals: 2 };
+    expect(splitFormattedNumbers('0.3847712972', twoDecimals)).toEqual([
+      { display: '0.38', full: '0.3847712972' },
+    ]);
+    expect(splitFormattedNumbers('0.00313', twoDecimals)).toEqual([
+      { display: '< 0.01', full: '0.00313' },
+    ]);
+    expect(splitFormattedNumbers('2500000', twoCompacted)).toEqual([
+      { display: '2.50M', full: '2,500,000' },
+    ]);
+    expect(splitFormattedNumbers('1000000', twoCompacted)).toEqual([
+      { display: '1.00M', full: '1,000,000' },
+    ]);
+    expect(
+      splitFormattedNumbers('1,000,000', { decimals: 0, compactedDecimals: 1 }),
+    ).toEqual([{ display: '1.0M', full: '1,000,000' }]);
+    expect(splitFormattedNumbers('-2,500,000', twoCompacted)).toEqual([
+      { display: '-2.50M', full: '-2,500,000' },
+    ]);
+  });
+
+  it('caps at two decimals instead of truncating to a smaller column precision', () => {
+    // Test: Lower column precision never discards significant display decimals.
+    // Situation: Tokens with more decimals than a caller-supplied precision.
+    // Expectation: Uncompacted values keep up to 2 decimals, and compacted
+    //   values retain their trimmed compacted decimals.
+    expect(
+      splitFormattedNumbers('0.3847712972', {
+        decimals: 1,
+        compactedDecimals: 0,
+      }),
+    ).toEqual([{ display: '0.38', full: '0.3847712972' }]);
+    expect(
+      splitFormattedNumbers('8.25', { decimals: 1, compactedDecimals: 0 }),
+    ).toEqual(['8.25']);
+    expect(
+      splitFormattedNumbers('1,234,567', { decimals: 0, compactedDecimals: 0 }),
+    ).toEqual([{ display: '1.23M', full: '1,234,567' }]);
   });
 });
 

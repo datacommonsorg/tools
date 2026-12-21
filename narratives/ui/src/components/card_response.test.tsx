@@ -211,6 +211,161 @@ describe('ResponseCard tables', () => {
     const cells = container.querySelectorAll<HTMLTableCellElement>('tbody td');
     expect(cells[1].style.textAlign).toBe('center');
   });
+
+  it.each([
+    ['statically', renderMarkdown],
+    ['with word streaming', renderStreamingMarkdown],
+  ])('rounds sub-1 values once and preserves unrounded tooltips %s', (_, renderBody) => {
+    // Test: Single-layer rounding end to end in Markdown tables.
+    // Situation: Sub-1 figures that previously suffered double rounding
+    //   (0.3847712972, 0.87489, 0.87454) rendered in a table, both statically
+    //   and with word streaming.
+    // Expectation: Cells display 0.38, 0.87, and 0.87 inside `.dc-numeric`
+    //   spans whose `.sr-only` text holds the unrounded values.
+    const { container } = renderBody(`
+| Country | Share |
+| --- | --- |
+| Alpha | 0.3847712972 |
+| Beta | 0.87489 |
+| Gamma | 0.87454 |
+`);
+    const numericSpans = Array.from(container.querySelectorAll('.dc-numeric'));
+
+    expect(numericSpans).toHaveLength(3);
+    expect(
+      numericSpans.map(
+        (span) => span.querySelector('[aria-hidden="true"]')?.textContent,
+      ),
+    ).toEqual(['0.38', '0.87', '0.87']);
+    expect(
+      numericSpans.map((span) => span.querySelector('.sr-only')?.textContent),
+    ).toEqual([
+      '0.38, full value 0.3847712972',
+      '0.87, full value 0.87489',
+      '0.87, full value 0.87454',
+    ]);
+  });
+
+  it.each([
+    ['statically', renderMarkdown],
+    ['with word streaming', renderStreamingMarkdown],
+  ])('aligns mixed-decimal column precision without adding tooltips to padded cells %s', (_, renderBody) => {
+    // Test: Per-column decimal alignment in a mixed-precision column.
+    // Situation: A table with long decimals, shorter decimals, an integer
+    //   (inside bold markup), a sub-1 long decimal, and a sub-threshold value,
+    //   rendered statically and streamed word by word.
+    // Expectation: All rows render with two decimal places (or `< 0.01`); only
+    //   shortened cells carry `.dc-numeric`, while padded-only cells stay
+    //   plain text without `.dc-numeric`.
+    const { container } = renderBody(`
+| Country | Education spending (% of GDP, 2023) [1] |
+| --- | --- |
+| A | 16.3912 |
+| B | 8.2 |
+| C | **2** |
+| D | 0.3847712972 |
+| E | 0.00313 |
+`);
+    const valueCells = Array.from(
+      container.querySelectorAll('tbody tr td:nth-child(2)'),
+    );
+    const headerText = container.querySelectorAll('thead th')[1].textContent;
+
+    expect(headerText).toContain('2023');
+    expect(headerText).not.toContain('2023.00');
+    expect(
+      valueCells.map(
+        (cell) =>
+          cell.querySelector('[aria-hidden="true"]')?.textContent ??
+          cell.textContent,
+      ),
+    ).toEqual(['16.39', '8.20', '2.00', '0.38', '< 0.01']);
+    expect(
+      valueCells.map((cell) => cell.querySelector('.dc-numeric') !== null),
+    ).toEqual([true, false, false, true, true]);
+  });
+
+  it('keeps integer-only columns unpadded and aligns compacted column decimals', () => {
+    // Test: Integer-only and compacted columns in one table, plus prose
+    //   outside the table.
+    // Situation: A markdown response with prose holding `84.5`, followed by a
+    //   table containing a rank column, an integer-only column, and a
+    //   compacted column with mixed precision.
+    // Expectation: Prose keeps `84.5`, rank ordinals and integer columns stay
+    //   unpadded, and compacted cells align to `1.23M`, `2.50M`, and `1.00M`.
+    const { container } = renderMarkdown(`
+Average score was 84.5 across places.
+
+| Rank | City | Median income (USD, 2023) [1] | Population (2023) [1] |
+| --- | --- | --- | --- |
+| 1 | Austin | 93,658 | 1,234,567 |
+| 2 | Seattle | 89,212 | 2,500,000 |
+| 3 | Denver | 85,000 | 1,000,000 |
+`);
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    const readCellDisplay = (row: Element, column: number) => {
+      const cell = row.querySelectorAll('td')[column];
+      return (
+        cell.querySelector('[aria-hidden="true"]')?.textContent ??
+        cell.textContent
+      );
+    };
+
+    expect(container.querySelector('p')?.textContent).toBe(
+      'Average score was 84.5 across places.',
+    );
+    expect(rows.map((row) => readCellDisplay(row, 0))).toEqual(['1', '2', '3']);
+    expect(rows.map((row) => readCellDisplay(row, 2))).toEqual([
+      '93,658',
+      '89,212',
+      '85,000',
+    ]);
+    expect(rows.map((row) => readCellDisplay(row, 3))).toEqual([
+      '1.23M',
+      '2.50M',
+      '1.00M',
+    ]);
+    const compactedCells = rows.map((row) => row.querySelectorAll('td')[3]);
+    expect(
+      compactedCells.map((cell) => cell.querySelector('.dc-numeric') !== null),
+    ).toEqual([true, true, true]);
+    expect(
+      compactedCells.map((cell) => cell.querySelector('.sr-only')?.textContent),
+    ).toEqual([
+      '1.23M, full value 1,234,567',
+      '2.50M, full value 2,500,000',
+      '1.00M, full value 1,000,000',
+    ]);
+  });
+
+  it.each([
+    ['statically', renderMarkdown],
+    ['with word streaming', renderStreamingMarkdown],
+  ])('pads mixed-precision cells with non-hoisted per-row citations without altering chips %s', (_, renderBody) => {
+    // Test: Per-column padding when rows cite different sources.
+    // Situation: A two-row numeric column where one row holds `8.2 [1]` and
+    //   the next holds `16.39 [2]`, rendered statically and with streaming.
+    // Expectation: The first value pads to `8.20` without `.dc-numeric`, both
+    //   citation markers stay intact on their rows, and neither citation chip
+    //   is padded.
+    const { container } = renderBody(`
+| Place | Share (%) |
+| --- | --- |
+| Alpha | 8.2 [1] |
+| Beta | 16.39 [2] |
+`);
+    const valueCells = Array.from(
+      container.querySelectorAll('tbody tr td:nth-child(2)'),
+    );
+
+    expect(valueCells.map((cell) => cell.textContent?.trim())).toEqual([
+      '8.20 [1]',
+      '16.39 [2]',
+    ]);
+    expect(
+      valueCells.map((cell) => cell.querySelector('.dc-numeric') !== null),
+    ).toEqual([false, false]);
+  });
 });
 
 describe('ResponseCard prose', () => {
