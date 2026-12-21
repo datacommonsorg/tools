@@ -2785,11 +2785,12 @@ async def test_client_disables_implicit_sdk_retries_on_transient_errors(
     # Expectation: The SDK client is constructed with
     #   `HttpRetryOptions(attempts=1)`, exactly one HTTP request is sent (no
     #   hidden SDK retry), and a retryable `GeminiError` is raised.
-    gemini.respond(_answer(503, json_body={"error": {"message": "busy"}}))
+    gemini.respond(_answer(503, json={"error": {"message": "busy"}}))
 
     with pytest.raises(client.GeminiError) as raised:
         await client.async_gemini_request(_MESSAGES, "", _MODEL)
 
+    assert str(raised.value) == "Server error (503)"
     assert raised.value.is_retryable is True
     assert len(gemini.sent) == 1
     assert gemini.constructions[0][
