@@ -1682,3 +1682,46 @@ def test_synthesis_charts_no_source_of_an_unchartable_table() -> None:
         'A table marked "do not chart it" is never charted, and no table it '
         "is derived from is charted in its place"
     ) in synthesis
+
+
+def test_discovery_contract_scopes_missing_for_partial_relations() -> None:
+    # Test: Turn-scoped `missing` and partial two-indicator relationships in
+    #   `contracts/discovery.md`.
+    # Situation: The discovery contract the model receives.
+    # Expectation: Step 3 scopes `missing` strictly to the current turn,
+    #   forbids carrying over unavailable measures from earlier turns, and
+    #   directs partial `submit_specification` plus `missing` instead of
+    #   `report_unavailable` when one indicator of a multi-indicator
+    #   comparison or relationship lacks observations.
+    discovery = " ".join(load_prompt_contract("discovery").split())
+
+    assert (
+        "only indicators or dimensions the current turn asked for that do "
+        "not exist; leave it empty when the current turn narrows to "
+        "indicators that have data, never carrying over unavailable measures "
+        "from earlier turns"
+    ) in discovery
+    assert (
+        "one indicator of a multi-indicator comparison or relationship lacks "
+        "observations after fallbacks"
+    ) in discovery
+    assert "one of two indicators in a relationship" in discovery
+
+
+def test_synthesis_contract_scopes_data_gaps_to_current_turn() -> None:
+    # Test: Turn-scoped `**Data gaps**` guidance in `contracts/synthesis.md`.
+    # Situation: The synthesis contract the model receives.
+    # Expectation: `### Caveats and missing data` restricts `**Data gaps**`
+    #   items to the current turn's `MISSING DATA` notes and forbids writing
+    #   a `**Data gaps**` section or carrying over missing-data caveats from
+    #   earlier turns when the current turn has no `MISSING DATA` section.
+    synthesis = " ".join(load_prompt_contract("synthesis").split())
+
+    assert "List only what the current turn's MISSING DATA notes name" in (
+        synthesis
+    )
+    assert (
+        "When the current turn has no MISSING DATA section, write no "
+        "`**Data gaps**` section and do not carry over unavailable measures "
+        "or missing-data caveats from earlier turns."
+    ) in synthesis

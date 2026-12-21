@@ -3608,6 +3608,66 @@ async def test_an_answer_without_data_gets_no_title(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("has_data", "missing_notes", "should_keep_gaps"),
+    [
+        (True, (), False),
+        (False, ("Female literacy rate is unavailable.",), False),
+        (True, ("Female literacy rate",), True),
+    ],
+    ids=[
+        "data_without_missing_notes",
+        "no_data_with_unavailable_note",
+        "partial_data_with_missing_notes",
+    ],
+)
+async def test_run_synthesis_phase_gates_data_gaps_on_missing_notes(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    has_data: bool,
+    missing_notes: tuple[str, ...],
+    should_keep_gaps: bool,
+) -> None:
+    # Test: Server-side gating of Data gaps blocks in `run_synthesis_phase`.
+    # Situation: Synthesis streams an answer ending with a `**Data gaps**`
+    #   block under three discovery outcomes: data with empty `missing_notes`,
+    #   no data with an unavailable note, and partial data with `missing_notes`.
+    # Expectation: Only the partial-data turn emits a `data_gaps` block and
+    #   retains it in the signed answer text; both other turns drop the
+    #   ungrounded Data gaps block while preserving the answer prose and
+    #   keeping raw output intact.
+    raw = (
+        "Total fertility rate ranged from 1.44 to 6.03.\n\n"
+        "**Data gaps**\\\n"
+        "These measures are not available in Data Commons:\n"
+        "- Female literacy rate"
+    )
+    ctx, _ = _make_synthesis_context(monkeypatch, turn, raw)
+    discovery = chat_pipeline.DiscoveryPhaseResult(
+        digest=AnalysisDigest(
+            results=(), sources=(), missing_notes=missing_notes
+        ),
+        has_data=has_data,
+    )
+
+    result = await chat_pipeline.run_synthesis_phase(ctx, discovery)
+
+    blocks = turn.list_blocks()
+    gap_blocks = [block for block in blocks if "data_gaps" in block]
+    if should_keep_gaps:
+        assert len(gap_blocks) == 1
+        assert gap_blocks[0]["data_gaps"] == {
+            "intro": "These measures are not available in Data Commons:",
+            "items": ["Female literacy rate"],
+        }
+        assert "Female literacy rate" in result.text
+    else:
+        assert gap_blocks == []
+        assert result.text == "Total fertility rate ranged from 1.44 to 6.03."
+    assert result.raw_output == raw
+
+
+@pytest.mark.asyncio
 async def test_run_synthesis_phase_records_on_abort_and_stream_failure(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
