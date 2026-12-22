@@ -196,8 +196,15 @@ Otherwise, the request runs through the agent loop in five steps:
    model call. When `MODEL_ARMOR_TEMPLATE` is configured, the user query is
    then screened against Google Cloud Model Armor (`model_armor.py`) before
    calling Gemini; a match ends the turn as `refused` with reason
-   `safety_blocked`. One structured Gemini call on `gemini.classify_model`
-   (`gemini-3.5-flash-lite` by default) then produces one of three outcomes:
+   `safety_blocked`. The classify call dispatches on `gemini.classify_model`
+   (`gemini-decision-2` by default): when the model's final path segment starts
+   with `gemini-decision-`, the server evaluates four closed-set questions in
+   parallel from the packaged `workflows/contracts/classify_decisions.json`
+   contract through the Gemini Decisions API (using an unnamed off-domain
+   template, and a secondary `gemini.clarification_model` call,
+   `gemini-3.5-flash-lite` by default, only when a serviceable query needs
+   clarification); otherwise, the server runs one structured-JSON Gemini call
+   using `prompts/classify.md`. Either path produces one of three outcomes:
    - **Refused:** Ends the turn in a single `terminal` frame
      `{state: "refused", idempotency_key, reason, message}` with no `error` key
      (`reason` is `adversarial`, `off_domain`, or `safety_blocked`). The turn is
@@ -230,9 +237,12 @@ Otherwise, the request runs through the agent loop in five steps:
      or returns output that does not validate is repeated once, without a
      delay. If the second call also fails, the turn ends with
      `reason: "classifier_unavailable"` and `is_retryable: true`. A request
-     that Gemini rejects permanently, or an empty `classify` prompt, ends the
-     turn with `reason: "classifier_unavailable"` and `is_retryable: false`
-     without a second call.
+     that Gemini rejects permanently, or an empty `classify` prompt when
+     `gemini.classify_model` is set to a generative model, ends the turn with
+     `reason: "classifier_unavailable"` and `is_retryable: false` without a
+     second call. On the Decisions API path, if the secondary clarification
+     call fails, times out, or returns no text, the server returns a fixed
+     user-safe clarification question instead of failing the turn.
 
    A retryable failure carries the message "Data Commons is experiencing
    unusually high traffic right now.", and a permanent failure carries
@@ -589,14 +599,21 @@ and the place depends on the phase:
   text part of its own before the request text. The code-owned discovery and
   synthesis contracts state that this line is the authoritative current
   date.
-- **`classify`:** The system instruction opens with a
+- **`classify`:** On the Decisions API path (default `gemini-decision-2`),
+  `format_decision_input` (`workflows/transcript.py`) writes a server-authored
+  `Current date: YYYY-MM-DD` line at the top of the plain-text input, followed
+  by sanitized conversation context blocks (when present) and the current user
+  message, and uses code-owned questions rather than `prompts/classify.md`. On
+  the generative path (for example when `gemini.classify_model` is rolled back
+  to `gemini-3.5-flash-lite`), the system instruction opens with a
   `**Current Date**: YYYY-MM-DD` line, which `workflows/classify.py` writes
   before the configured `classify` prompt. The user message does not carry a
   date line, and the server does not append a code-owned contract after the
-  prompt. In testing, the classifier returned a clarification question for
-  an ambiguous place less often when the date was in the user message or
-  when a contract followed the prompt. The line holds the date without a
-  time, so the `classify` system instruction changes once a day.
+  prompt. In testing, the generative classifier returned a clarification
+  question for an ambiguous place less often when the date was in the user
+  message or when a contract followed the prompt. The line holds the date
+  without a time, so the generative `classify` system instruction changes once
+  a day.
 
 In both cases the server writes the date, so an instance that overrides a
 prompt keeps it. The date is the calendar date in the `TIMEZONE` zone, and

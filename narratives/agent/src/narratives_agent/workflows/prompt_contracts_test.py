@@ -1682,3 +1682,28 @@ def test_synthesis_charts_no_source_of_an_unchartable_table() -> None:
         'A table marked "do not chart it" is never charted, and no table it '
         "is derived from is charted in its place"
     ) in synthesis
+
+
+def test_empty_decision_contract_raises_and_loaded_mapping_is_read_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Test: Empty-file guard on `load_decision_questions_raw` and read-only
+    #   view returned by `load_decision_questions`.
+    # Situation: `classify_decisions.json` is first loaded normally, then
+    #   pointed at a whitespace-only file.
+    # Expectation: The loaded mapping rejects item mutation, and an empty
+    #   file raises `RuntimeError` naming `classify_decisions.json`.
+    questions: Any = prompt_contracts.load_decision_questions()
+    with pytest.raises(TypeError):
+        questions["extra"] = {}
+
+    (tmp_path / "classify_decisions.json").write_text("  \n ", encoding="utf-8")
+    prompt_contracts.load_decision_questions.cache_clear()
+    prompt_contracts.load_decision_questions_raw.cache_clear()
+    monkeypatch.setattr(prompt_contracts, "files", lambda _pkg: tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match=r"classify_decisions\.json"):
+            prompt_contracts.load_decision_questions()
+    finally:
+        prompt_contracts.load_decision_questions.cache_clear()
+        prompt_contracts.load_decision_questions_raw.cache_clear()

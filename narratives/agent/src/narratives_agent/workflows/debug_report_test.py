@@ -26,7 +26,7 @@ Verifies these behaviors in `debug_report`:
    and place name resolution fallbacks.
 7. `truncate_debug_text` preserves character count and truncates at boundaries.
 8. `synthesis_prompt` and `synthesis_raw_output` are capped and serialized.
-9. `role_configs` captures all 5 roles and clamps levels without secrets.
+9. `role_configs` captures every `GeminiRole` and clamps levels without secrets.
 10. `prompt_hashes` hashes all prompt slots and packaged contracts.
 11. `build_sha` is propagated and serialized.
 """
@@ -83,7 +83,10 @@ from narratives_agent.workflows.processing import (
     StepRefusalDiagnostic,
     TimeoutDiagnostic,
 )
-from narratives_agent.workflows.prompt_contracts import load_prompt_contract
+from narratives_agent.workflows.prompt_contracts import (
+    load_decision_questions_raw,
+    load_prompt_contract,
+)
 from narratives_agent.workflows.specification import (
     AnalysisSpecification,
     AnalyzeTimeseriesStep,
@@ -1011,7 +1014,7 @@ def test_build_debug_report_role_configs_and_secret_redaction() -> None:
     # Situation: build_debug_report is called with config=None, and with an
     #   AgentConfig carrying custom models, clamped levels, and a secret key.
     # Expectation: config=None produces empty role_configs; populated config
-    #   snapshots all 5 roles in GeminiRole order with clamped thinking levels
+    #   snapshots all 6 roles in GeminiRole order with clamped thinking levels
     #   and never exposes config.gemini.api_key.
     telemetry = _make_telemetry()
 
@@ -1035,14 +1038,16 @@ def test_build_debug_report_role_configs_and_secret_redaction() -> None:
 
     report = build_debug_report(_make_record(telemetry), config=config)
 
-    # Must cover all 5 roles in GeminiRole order
+    # Must cover every GeminiRole in enum order
     roles_order = [role.value for role in GeminiRole]
     assert [r.role for r in report.role_configs] == roles_order
-    assert len(report.role_configs) == 5
+    assert len(report.role_configs) == len(GeminiRole)
+
+    role_map = {r.role: r for r in report.role_configs}
 
     # Check thinking level clamping: classify model gemini-3.8-flash does not
     # accept MINIMAL and is clamped to low
-    classify_cfg = report.role_configs[0]
+    classify_cfg = role_map["classify"]
     assert isinstance(classify_cfg, DebugRoleConfig)
     assert classify_cfg.role == "classify"
     assert classify_cfg.model == "gemini-3.8-flash"
@@ -1050,13 +1055,13 @@ def test_build_debug_report_role_configs_and_secret_redaction() -> None:
     assert classify_cfg.thinking_level == "low"
 
     # Discovery role
-    discovery_cfg = report.role_configs[1]
+    discovery_cfg = role_map["discovery"]
     assert discovery_cfg.role == "discovery"
     assert discovery_cfg.temperature == 0.2
     assert discovery_cfg.thinking_level == "medium"
 
     # Synthesis role
-    synthesis_cfg = report.role_configs[2]
+    synthesis_cfg = role_map["synthesis"]
     assert synthesis_cfg.role == "synthesis"
     assert synthesis_cfg.model == "gemini-3.8-pro"
     assert synthesis_cfg.temperature == 0.3
@@ -1113,6 +1118,7 @@ def test_build_debug_report_prompt_hashes_and_contracts() -> None:
         "synthesis_contract",
         "synthesis_title_contract",
         "synthesis_no_title_contract",
+        "classify_decisions_contract",
     }
     assert set(hashes.keys()) == expected_keys
 
@@ -1139,6 +1145,12 @@ def test_build_debug_report_prompt_hashes_and_contracts() -> None:
                 load_prompt_contract(addendum).encode("utf-8")
             ).hexdigest()
         )
+    assert (
+        hashes["classify_decisions_contract"]
+        == hashlib.sha256(
+            load_decision_questions_raw().encode("utf-8")
+        ).hexdigest()
+    )
 
     # Verify slot hashes match content sha256
     assert (

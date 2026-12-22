@@ -16,27 +16,49 @@
 Applies the deterministic regex pre-filter in `prefilter.py` to reject prompt
 injections and exploit payloads before any external call, optionally screens
 the query against Google Cloud Model Armor (`model_armor.py`), and then
-requests a structured `QueryClassification` from Gemini at temperature zero to
-refuse adversarial or off-domain queries, return a clarification question, or
-admit the query with its analytical pattern. When Model Armor does not return a
-complete result or the classifier does not return a valid verdict, the phase
-raises `ScreeningUnavailableError` and the turn ends without reaching discovery.
+classifies the query to refuse adversarial or off-domain queries, return a
+clarification question, or admit the query with its analytical pattern.
+
+Classification dispatches on `gemini.classify_model`:
+- Models identified by `is_decision_model` (default `gemini-decision-2`) run
+  four closed-set questions in parallel from the packaged
+  `classify_decisions.json` contract through the Gemini Decisions API and
+  draft a plain-text clarifying question with `GeminiRole.CLARIFICATION` only
+  when a serviceable query needs disambiguation.
+- Generative models run a structured `QueryClassification` call at temperature
+  zero using the configured `classify` prompt.
+
+When Model Armor does not return a complete result or the classifier does not
+return a valid verdict, the phase raises `ScreeningUnavailableError` and the
+turn ends without reaching discovery.
 """
 
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import ValidationError
 
 from narratives_agent.config import get_current_date
-from narratives_agent.config_model import AgentConfig, GeminiRole
+from narratives_agent.config_model import (
+    AgentConfig,
+    GeminiRole,
+    RoleConfig,
+    is_decision_model,
+)
 from narratives_agent.gemini.client import (
     GeminiBlockedError,
     GeminiError,
+    async_gemini_decisions,
     async_gemini_request,
+)
+from narratives_agent.gemini.response import (
+    ChoiceAnswer,
+    DecisionResponse,
+    NoulAnswer,
 )
 from narratives_agent.gemini.schemas import QueryClassification
 from narratives_agent.model_armor import (
@@ -46,6 +68,7 @@ from narratives_agent.model_armor import (
 from narratives_agent.telemetry import ErrorType, TurnTelemetry
 from narratives_agent.workflows.mcp_loop import MCP_HISTORY_RESPONSE_CHARS
 from narratives_agent.workflows.messages import (
+    GENERIC_CLARIFICATION_MESSAGE,
     OFF_DOMAIN_NAMED_SUBJECT,
     OFF_DOMAIN_TEMPLATE,
     OFF_DOMAIN_UNNAMED_SUBJECT,
@@ -53,8 +76,10 @@ from narratives_agent.workflows.messages import (
     SAFETY_REFUSED_MESSAGE,
 )
 from narratives_agent.workflows.prefilter import prefilter_match
+from narratives_agent.workflows.prompt_contracts import load_decision_questions
 from narratives_agent.workflows.transcript import (
     Transcript,
+    format_decision_input,
     transcript_contents,
 )
 
@@ -69,24 +94,36 @@ class RefusedReason(StrEnum):
     SAFETY_BLOCKED = "safety_blocked"
 
 
-# Upper bound in seconds for one classification model call. A call that
-# exceeds it counts as a failed attempt.
+# Upper bound in seconds for one classification or clarification model call.
 CLASSIFY_TIMEOUT_SECONDS = 10
 
 # Maximum classification model calls in one turn. A failed attempt that a
 # repeated call can fix is followed by one more attempt, without a delay.
 _MAX_CLASSIFY_ATTEMPTS = 2
 
+# Probability threshold at or above which `needs_clarification` triggers a
+# clarifying question for a serviceable query on the Decisions API path.
+CLARIFICATION_THRESHOLD = 0.5
+
 # Maximum character length for the sanitized premise quoted in an off-domain
 # refusal message.
 MAX_PREMISE_CHARS = 80
 
 # `_CURRENT_DATE_HEADER_TEMPLATE` is the server-authored line that opens the
-# classify system instruction. It holds the date without a time, so the
-# instruction changes once a day.
+# generative classify system instruction. It holds the date without a time,
+# so the instruction changes once a day.
 _CURRENT_DATE_HEADER_TEMPLATE = "**Current Date**: {current_date}\n\n"
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+
+_CLARIFICATION_INSTRUCTION = (
+    "You draft a single clarifying question for Data Commons, a public "
+    "statistical data service. The user's request is serviceable but cannot "
+    "be answered without one choice from the user (such as disambiguating a "
+    "place name or specifying a missing place or metric). Write one direct, "
+    "concise clarifying question in 1 to 2 sentences of plain text. Do not "
+    "answer the user's question, do not add preamble, and do not use Markdown."
+)
 
 
 class TurnRefusedError(Exception):
@@ -124,6 +161,9 @@ class ScreeningUnavailableError(Exception):
 
 class _ClassifierAttemptError(Exception):
     """Raised when one classifier attempt does not return a valid verdict.
+
+    Messages must stay static (never embedding user text or raw model output)
+    because `_request_classification` logs them directly.
 
     Attributes:
         is_retryable: Whether a repeated request can succeed. False only
@@ -193,23 +233,165 @@ def _compose_classify_instruction(prompt: str) -> str:
     return f"{header}{prompt}"
 
 
-async def _attempt_classification(
+async def _await_classifier_call[T](
+    call: Awaitable[T], *, label: str = "Classifier"
+) -> T:
+    """Awaits a Stage 0 model call under `CLASSIFY_TIMEOUT_SECONDS`.
+
+    Propagates `GeminiBlockedError` so the turn ends as `refused`, and maps
+    timeouts and `GeminiError` to `_ClassifierAttemptError`.
+    """
+    try:
+        async with asyncio.timeout(CLASSIFY_TIMEOUT_SECONDS):
+            return await call
+    except TimeoutError as error:
+        raise _ClassifierAttemptError(
+            f"{label} request timed out after "
+            f"{CLASSIFY_TIMEOUT_SECONDS} seconds",
+            is_retryable=True,
+        ) from error
+    except GeminiBlockedError:
+        # Propagates to `run_turn`, which ends the turn as `refused`.
+        raise
+    except GeminiError as error:
+        # The Gemini client has already logged the redacted upstream error.
+        raise _ClassifierAttemptError(
+            f"{label} request failed",
+            is_retryable=error.is_retryable,
+        ) from error
+
+
+def _parse_decision_response(
+    response: DecisionResponse,
+) -> tuple[QueryClassification, bool]:
+    """Validates a `DecisionResponse` through `QueryClassification`."""
+    admission = response.answers.get("admission")
+    clarification = response.answers.get("needs_clarification")
+    pattern = response.answers.get("pattern")
+    geographic_shape = response.answers.get("geographic_shape")
+    if (
+        not isinstance(admission, ChoiceAnswer)
+        or not isinstance(clarification, NoulAnswer)
+        or not isinstance(pattern, ChoiceAnswer)
+        or not isinstance(geographic_shape, ChoiceAnswer)
+    ):
+        raise _ClassifierAttemptError(
+            "Decision classifier returned incomplete answers",
+            is_retryable=True,
+        )
+
+    is_serviceable = admission.choice == "serviceable"
+    try:
+        classification = QueryClassification.model_validate(
+            {
+                "serviceable": is_serviceable,
+                "refusal_reason": None if is_serviceable else admission.choice,
+                "pattern": pattern.choice,
+                "geographic_shape": geographic_shape.choice,
+            }
+        )
+    except ValidationError as error:
+        raise _ClassifierAttemptError(
+            "Decision classifier output failed validation "
+            f"({error.error_count()} errors)",
+            is_retryable=True,
+        ) from error
+    needs_clarification = (
+        is_serviceable and clarification.probability >= CLARIFICATION_THRESHOLD
+    )
+    return classification, needs_clarification
+
+
+async def _attempt_decision_classification(
+    transcript: Transcript,
+    config: AgentConfig,
+    role: RoleConfig,
+    telemetry: TurnTelemetry,
+) -> QueryClassification:
+    """Sends one Decisions API classifier request and validates its reply."""
+    input_text = format_decision_input(
+        transcript,
+        current_date=get_current_date(),
+        max_response_chars=MCP_HISTORY_RESPONSE_CHARS,
+    )
+    response = await _await_classifier_call(
+        async_gemini_decisions(
+            input_text=input_text,
+            questions=load_decision_questions(),
+            model=role.model,
+            token_usage=telemetry.tokens,
+            token_role=GeminiRole.CLASSIFY,
+        )
+    )
+    classification, needs_clarification = _parse_decision_response(response)
+    if needs_clarification:
+        question = await _draft_clarification_question(
+            transcript, config, telemetry
+        )
+        return classification.model_copy(update={"clarification": question})
+    return classification
+
+
+async def _draft_clarification_question(
+    transcript: Transcript, config: AgentConfig, telemetry: TurnTelemetry
+) -> str:
+    """Drafts a concise clarifying question via `GeminiRole.CLARIFICATION`.
+
+    Propagates `GeminiBlockedError` so a safety block ends the turn as
+    `refused`. Falls back to `GENERIC_CLARIFICATION_MESSAGE` if the call
+    times out, fails, or returns empty text.
+    """
+    messages = transcript_contents(
+        transcript,
+        transcript.current_query,
+        max_response_chars=MCP_HISTORY_RESPONSE_CHARS,
+    )
+    role = config.resolve_role_config(GeminiRole.CLARIFICATION)
+    try:
+        response = await _await_classifier_call(
+            async_gemini_request(
+                messages=messages,
+                system_instruction=_CLARIFICATION_INSTRUCTION,
+                model=role.model,
+                temperature=role.temperature,
+                thinking_level=role.thinking_level,
+                token_usage=telemetry.tokens,
+                token_role=GeminiRole.CLARIFICATION,
+            ),
+            label="Clarification",
+        )
+    except _ClassifierAttemptError as error:
+        logger.warning(
+            "%s (retryable: %s); using fallback message",
+            error,
+            error.is_retryable,
+        )
+        return GENERIC_CLARIFICATION_MESSAGE
+    question = response.text.strip()
+    if not question:
+        logger.warning(
+            "Clarification returned no text (finish reason: %s); using "
+            "fallback message",
+            response.finish_reason,
+        )
+        return GENERIC_CLARIFICATION_MESSAGE
+    return question
+
+
+async def _attempt_generative_classification(
     transcript: Transcript,
     prompt: str,
-    config: AgentConfig,
+    role: RoleConfig,
     telemetry: TurnTelemetry,
-    *,
-    attempt: int,
 ) -> QueryClassification:
-    """Sends one classifier request and validates its reply.
+    """Sends one structured-JSON classifier request and validates its reply.
 
     Args:
         transcript: Verified transcript holding the current query and prior
             conversation context.
         prompt: The configured classify prompt, which is not empty.
-        config: The agent configuration that selects the classifier model.
+        role: Resolved `GeminiRole.CLASSIFY` settings.
         telemetry: Turn telemetry accumulator receiving token counts.
-        attempt: 1-based attempt number logged when this request fails.
 
     Returns:
         The validated classification.
@@ -226,65 +408,32 @@ async def _attempt_classification(
         transcript.current_query,
         max_response_chars=MCP_HISTORY_RESPONSE_CHARS,
     )
-    role = config.resolve_role_config(GeminiRole.CLASSIFY)
-    try:
-        async with asyncio.timeout(CLASSIFY_TIMEOUT_SECONDS):
-            response = await async_gemini_request(
-                messages=messages,
-                system_instruction=_compose_classify_instruction(prompt),
-                model=role.model,
-                temperature=role.temperature,
-                thinking_level=role.thinking_level,
-                response_schema=QueryClassification,
-                token_usage=telemetry.tokens,
-                token_role=GeminiRole.CLASSIFY,
-            )
-    except TimeoutError as error:
-        logger.warning(
-            "Classifier request timed out after %d seconds (attempt %d/%d)",
-            CLASSIFY_TIMEOUT_SECONDS,
-            attempt,
-            _MAX_CLASSIFY_ATTEMPTS,
+    response = await _await_classifier_call(
+        async_gemini_request(
+            messages=messages,
+            system_instruction=_compose_classify_instruction(prompt),
+            model=role.model,
+            temperature=role.temperature,
+            thinking_level=role.thinking_level,
+            response_schema=QueryClassification,
+            token_usage=telemetry.tokens,
+            token_role=GeminiRole.CLASSIFY,
         )
-        raise _ClassifierAttemptError(
-            "The classifier request timed out", is_retryable=True
-        ) from error
-    except GeminiBlockedError:
-        # Propagates to `run_turn`, which ends the turn as `refused`.
-        raise
-    except GeminiError as error:
-        # The Gemini client has already logged the redacted upstream error.
-        logger.warning(
-            "Classifier request failed (attempt %d/%d, retryable: %s)",
-            attempt,
-            _MAX_CLASSIFY_ATTEMPTS,
-            error.is_retryable,
-        )
-        raise _ClassifierAttemptError(
-            "The classifier request failed", is_retryable=error.is_retryable
-        ) from error
+    )
     if not response.text.strip():
-        logger.warning(
-            "Classifier returned no text (attempt %d/%d, finish reason: %s)",
-            attempt,
-            _MAX_CLASSIFY_ATTEMPTS,
-            response.finish_reason,
-        )
         raise _ClassifierAttemptError(
-            "The classifier returned an empty reply", is_retryable=True
+            "Classifier returned no text "
+            f"(finish reason: {response.finish_reason})",
+            is_retryable=True,
         )
     try:
         return QueryClassification.model_validate_json(response.text)
     except ValidationError as error:
         # Raw output is omitted from logs because it may contain query text.
-        logger.warning(
-            "Classifier output failed validation (attempt %d/%d, %d errors)",
-            attempt,
-            _MAX_CLASSIFY_ATTEMPTS,
-            error.error_count(),
-        )
         raise _ClassifierAttemptError(
-            "The classifier output failed validation", is_retryable=True
+            "Classifier output failed validation "
+            f"({error.error_count()} errors)",
+            is_retryable=True,
         ) from error
 
 
@@ -293,16 +442,20 @@ async def _request_classification(
 ) -> QueryClassification:
     """Requests a `QueryClassification` from the configured classifier model.
 
-    Makes at most `_MAX_CLASSIFY_ATTEMPTS` requests. A retryable failed
-    attempt is followed by the next attempt at once, and every attempt adds
-    its token counts to `telemetry`.
+    Dispatches to the Gemini Decisions API when `is_decision_model` matches
+    `gemini.classify_model`, and otherwise runs structured JSON generation
+    with `config.prompts.classify`. Makes at most `_MAX_CLASSIFY_ATTEMPTS`
+    requests; a retryable failed attempt is followed by the next attempt at
+    once, and every attempt adds its token counts to `telemetry`.
 
     Args:
         transcript: Verified transcript holding the current query and prior
             conversation context.
-        config: The agent configuration. `prompts.classify` is the configured
-            prompt of the system instruction and `gemini.classify_model` is
-            the model.
+        config: The agent configuration. `gemini.classify_model` selects the
+            classifier model and path; `gemini.clarification_model` drafts
+            clarification questions on the Decisions API path;
+            `prompts.classify` supplies the system instruction on the
+            generative path.
         telemetry: Turn telemetry accumulator receiving token counts.
 
     Returns:
@@ -310,16 +463,18 @@ async def _request_classification(
 
     Raises:
         ScreeningUnavailableError: With `classifier_unavailable`. The error
-            is not retryable if the classify prompt is empty, in which case
-            a request is not sent, or if Gemini rejects a request
+            is not retryable if the generative classify prompt is empty, in
+            which case a request is not sent, or if Gemini rejects a request
             permanently. It is retryable if `_MAX_CLASSIFY_ATTEMPTS`
             attempts fail for other reasons.
-        GeminiBlockedError: If Gemini blocks the prompt or stops the
-            candidate with a safety finish reason. The error propagates so
-            that the turn ends as `refused`.
+        GeminiBlockedError: If Gemini blocks the classification or
+            clarification call. The error propagates so that the turn ends
+            as `refused`.
     """
+    role = config.resolve_role_config(GeminiRole.CLASSIFY)
+    is_decision_path = is_decision_model(role.model)
     prompt = config.prompts.classify
-    if not prompt.strip():
+    if not is_decision_path and not prompt.strip():
         logger.warning("The classify prompt is not configured")
         raise ScreeningUnavailableError(
             ErrorType.CLASSIFIER_UNAVAILABLE,
@@ -329,17 +484,27 @@ async def _request_classification(
     attempt = 1
     while True:
         try:
-            return await _attempt_classification(
-                transcript, prompt, config, telemetry, attempt=attempt
+            if is_decision_path:
+                return await _attempt_decision_classification(
+                    transcript, config, role, telemetry
+                )
+            return await _attempt_generative_classification(
+                transcript, prompt, role, telemetry
             )
         except _ClassifierAttemptError as error:
+            logger.warning(
+                "%s (attempt %d/%d, retryable: %s)",
+                error,
+                attempt,
+                _MAX_CLASSIFY_ATTEMPTS,
+                error.is_retryable,
+            )
             if not error.is_retryable or attempt >= _MAX_CLASSIFY_ATTEMPTS:
                 raise ScreeningUnavailableError(
                     ErrorType.CLASSIFIER_UNAVAILABLE,
                     f"Classifier attempt {attempt} failed: {error}",
                     is_retryable=error.is_retryable,
                 ) from error
-            # The failed attempt is logged, and the next attempt replaces it.
         attempt += 1
 
 
@@ -381,9 +546,10 @@ async def classify_query(
     Args:
         transcript: Verified transcript holding the current query and prior
             conversation context.
-        config: The agent configuration. `prompts.classify` is the configured
-            prompt of the system instruction and `gemini.classify_model` is
-            the model.
+        config: The agent configuration. `gemini.classify_model` selects the
+            classifier model and path, `gemini.clarification_model` drafts
+            clarifications on the Decisions API path, and `prompts.classify`
+            is used on the generative path.
         telemetry: Turn telemetry accumulator receiving token counts.
 
     Returns:
@@ -396,7 +562,8 @@ async def classify_query(
         ScreeningUnavailableError: If Model Armor does not return a
             complete result (`model_armor_unavailable`) or the classifier
             does not return a valid verdict (`classifier_unavailable`).
-        GeminiBlockedError: If Gemini blocks the classification call.
+        GeminiBlockedError: If Gemini blocks the classification or
+            clarification call.
     """
     family = prefilter_match(transcript.current_query)
     if family is not None:
