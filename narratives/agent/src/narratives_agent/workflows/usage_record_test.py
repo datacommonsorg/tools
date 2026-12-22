@@ -29,7 +29,7 @@ Verifies that:
 5. The record lists the phase durations in a fixed order and marks
    `processing` as nested. It lists the token counts of each model call
    that reported its role and model, with the role as the same string for
-   each of the five roles. It counts the streamed calls that were cut off
+   each of the six roles. It counts the streamed calls that were cut off
    apart from those calls. It has one tool count for each pair of a tool
    and an actor, sorted by tool name and then by actor.
 6. `tables` and `tables_truncated` record up to 20 non-empty fetched tables
@@ -3039,10 +3039,10 @@ def test_the_record_writes_each_role_as_its_own_string(
     structured_lines: list[str],
 ) -> None:
     # Test: The role of a token call in the written line, for every role.
-    # Situation: A turn made one attributed model call in each of the five
+    # Situation: A turn made one attributed model call in each of the six
     #   roles of `GeminiRole`, in the order of the enum.
-    # Expectation: The line names the roles `classify`, `discovery`,
-    #   `synthesis`, `follow_up`, and `compaction`, in call order.
+    # Expectation: The line names the roles `classify`, `clarification`,
+    #   `discovery`, `synthesis`, `follow_up`, and `compaction`, in call order.
     record = _make_record()
     counts = TokenCounts(prompt=1, candidates=1, thoughts=1, total=3)
     for role in GeminiRole:
@@ -3054,6 +3054,7 @@ def test_the_record_writes_each_role_as_its_own_string(
     assert isinstance(token_calls, list)
     assert [call["role"] for call in token_calls if isinstance(call, dict)] == [
         "classify",
+        "clarification",
         "discovery",
         "synthesis",
         "follow_up",

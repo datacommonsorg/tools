@@ -5,7 +5,8 @@
   "gemini": {
     "api_key": "REPLACE_ME_OR_USE_SECRET_MANAGER",
     "api_base": "https://generativelanguage.googleapis.com/v1beta/models",
-    "classify_model": "gemini-3.5-flash-lite",
+    "classify_model": "gemini-decision-2",
+    "clarification_model": "gemini-3.5-flash-lite",
     "discovery_model": "gemini-3.8-flash",
     "synthesis_model": "gemini-3.8-flash",
     "follow_up_model": "gemini-3.8-flash",

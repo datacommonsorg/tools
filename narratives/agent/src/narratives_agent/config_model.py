@@ -48,7 +48,11 @@ logger = logging.getLogger(__name__)
 # Default models used when agent-config.json omits a model name or leaves it
 # blank. The parser applies them, so no reader spells its own default.
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-DEFAULT_GEMINI_CLASSIFY_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_CLASSIFY_MODEL = "gemini-decision-2"
+DEFAULT_GEMINI_CLARIFICATION_MODEL = "gemini-3.5-flash-lite"
+
+# Final path-segment prefix identifying Gemini Decisions API models.
+_DECISION_MODEL_PREFIX = "gemini-decision-"
 
 # Thinking level of the tool loop and synthesis when agent-config.json omits
 # `thinking.discovery_level` or `thinking.synthesis_level`. It matches the
@@ -80,6 +84,7 @@ class GeminiRole(StrEnum):
     """
 
     CLASSIFY = "classify"
+    CLARIFICATION = "clarification"
     DISCOVERY = "discovery"
     SYNTHESIS = "synthesis"
     FOLLOW_UP = "follow_up"
@@ -103,6 +108,7 @@ _ROLE_MODEL_ATTRS: Mapping[GeminiRole, str] = {
 # Sampling temperature of each role. agent-config.json cannot change these.
 _ROLE_TEMPERATURES: Mapping[GeminiRole, float] = {
     GeminiRole.CLASSIFY: 0.0,
+    GeminiRole.CLARIFICATION: 0.0,
     GeminiRole.DISCOVERY: 0.2,
     GeminiRole.SYNTHESIS: 0.3,
     # A higher temperature varies the phrasing of the follow-up questions.
@@ -112,12 +118,13 @@ _ROLE_TEMPERATURES: Mapping[GeminiRole, float] = {
 
 # Thinking level of the roles that agent-config.json cannot change.
 # `DISCOVERY` and `SYNTHESIS` are absent because they read
-# `thinking.discovery_level` and `thinking.synthesis_level`. `CLASSIFY` asks
-# for the least reasoning because it returns a short structured verdict on
-# every turn; `_clamp_thinking_level` raises it on a model that does not
-# accept `MINIMAL`.
+# `thinking.discovery_level` and `thinking.synthesis_level`. `CLASSIFY` and
+# `CLARIFICATION` ask for the least reasoning because they return a short
+# verdict or single clarifying question on a turn; `_clamp_thinking_level`
+# raises it on a model that does not accept `MINIMAL`.
 _FIXED_THINKING_LEVELS: Mapping[GeminiRole, types.ThinkingLevel] = {
     GeminiRole.CLASSIFY: types.ThinkingLevel.MINIMAL,
+    GeminiRole.CLARIFICATION: types.ThinkingLevel.MINIMAL,
     GeminiRole.FOLLOW_UP: types.ThinkingLevel.LOW,
     GeminiRole.COMPACTION: types.ThinkingLevel.LOW,
 }
@@ -163,6 +170,16 @@ _THINKING_LEVEL_ORDER = (
 )
 
 
+def is_decision_model(model: str) -> bool:
+    """Reports whether `model` routes to the Gemini Decisions API.
+
+    `model` may be a bare name or a `models/` or Vertex AI resource path;
+    only its final path segment is matched against `_DECISION_MODEL_PREFIX`.
+    """
+    name = model.rsplit("/", 1)[-1]
+    return name.startswith(_DECISION_MODEL_PREFIX)
+
+
 def _lowest_thinking_level(model: str) -> types.ThinkingLevel:
     """Returns the lowest thinking level that `model` accepts.
 
@@ -202,6 +219,7 @@ class GeminiConfig:
     """
 
     classify_model: str = DEFAULT_GEMINI_CLASSIFY_MODEL
+    clarification_model: str = DEFAULT_GEMINI_CLARIFICATION_MODEL
     discovery_model: str = DEFAULT_GEMINI_MODEL
     synthesis_model: str = DEFAULT_GEMINI_MODEL
     follow_up_model: str = DEFAULT_GEMINI_MODEL
@@ -597,6 +615,11 @@ def parse_agent_config(document: Mapping[str, Any]) -> AgentConfig:
         gemini=GeminiConfig(
             classify_model=_read_model_name(
                 gemini, "classify_model", GeminiConfig.classify_model
+            ),
+            clarification_model=_read_model_name(
+                gemini,
+                "clarification_model",
+                GeminiConfig.clarification_model,
             ),
             discovery_model=_read_model_name(
                 gemini, "discovery_model", GeminiConfig.discovery_model

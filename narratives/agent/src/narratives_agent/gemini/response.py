@@ -11,16 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Typed values that the Gemini client returns to the agent loop.
+"""Typed response values returned by the Gemini client.
 
-`gemini/client.py` builds these from SDK responses, so the code in
-`workflows/` reads a response's text and function calls as attributes and
-never handles an SDK object or a REST-shaped dictionary. Nothing here is an
-SDK type, so the values the workflows depend on are independent of
-`google.genai`.
+`gemini/client.py` builds typed response values from SDK payloads so
+`workflows/` never handles an SDK response object. Nothing here imports
+`google.genai`, keeping workflow types independent of the SDK.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 
@@ -63,3 +62,27 @@ class StreamChunk:
 
     kind: Literal["thought", "text"]
     text: str
+
+
+@dataclass(frozen=True)
+class NoulAnswer:
+    """Holds the calibrated probability of a binary decision."""
+
+    probability: float
+
+
+@dataclass(frozen=True)
+class ChoiceAnswer:
+    """Holds the selected choice label of a closed-set decision."""
+
+    choice: str
+
+
+type DecisionAnswer = NoulAnswer | ChoiceAnswer
+
+
+@dataclass(frozen=True)
+class DecisionResponse:
+    """Holds the parsed answers returned by one Gemini Decisions API call."""
+
+    answers: Mapping[str, DecisionAnswer] = field(default_factory=dict)

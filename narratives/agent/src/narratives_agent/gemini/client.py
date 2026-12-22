@@ -21,19 +21,21 @@ key that `get_gemini_api_key()` resolves.
 
 Every Gemini operation is asynchronous and shares the code that builds
 requests, parses responses, counts tokens, and reports errors:
-`async_gemini_request`, `async_gemini_stream`, and
-`async_gemini_request_with_thought_streaming`. Each accepts an optional
-`TokenUsage` to which the call's token counts are added, for the turn's
-telemetry record. A streamed call that stops before its end and before its
-token counts arrive is counted on the `TokenUsage` as an interrupted call.
+`async_gemini_request`, `async_gemini_stream`,
+`async_gemini_request_with_thought_streaming`, and `async_gemini_decisions`.
+Each accepts an optional `TokenUsage` to which the call's token counts are
+added, for the turn's telemetry record. A streamed call that stops before its
+end and before its token counts arrive is counted on the `TokenUsage` as an
+interrupted call.
 
-Every function reduces the SDK's response to a `GeminiResponse`, or to a
-stream of `StreamChunk` values in the case of `async_gemini_stream`, so the
-code in `workflows/` (the agent loop) reads answer text and function calls as
-attributes and never handles an SDK object. A `GeminiResponse` is also
-accepted back as a message, so that a tool loop can replay the model's turn,
-including the thought signature of each function call, by appending the
-response to the conversation it sends next.
+Every function reduces the SDK's response to a `GeminiResponse`, a
+`DecisionResponse`, or a stream of `StreamChunk` values in the case of
+`async_gemini_stream`, so the code in `workflows/` (the agent loop) reads
+answer text, function calls, and decision answers as attributes and never
+handles an SDK object. A `GeminiResponse` is also accepted back as a message,
+so that a tool loop can replay the model's turn, including the thought
+signature of each function call, by appending the response to the
+conversation it sends next.
 
 Failures are raised as `GeminiError` or one of its subclasses:
 
@@ -61,6 +63,7 @@ both the log message and the exception message.
 import asyncio
 import copy
 import logging
+import math
 import re
 import threading
 from collections.abc import (
@@ -69,6 +72,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Coroutine,
+    Mapping,
     Sequence,
 )
 from dataclasses import dataclass, field
@@ -79,14 +83,18 @@ from typing import Any, NamedTuple, overload
 
 import httpx
 from google import genai
-from google.genai import errors, types
+from google.genai import decisions, errors, types
 from pydantic import BaseModel, ValidationError
 
 from narratives_agent.config import get_gemini_api_key, render_prompt
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini.response import (
+    ChoiceAnswer,
+    DecisionAnswer,
+    DecisionResponse,
     FunctionCall,
     GeminiResponse,
+    NoulAnswer,
     StreamChunk,
 )
 from narratives_agent.settings import get_settings
@@ -147,6 +155,25 @@ _BLOCKED_FINISH_REASONS = frozenset(
     }
 )
 
+# Decisions API `prompt_feedback.block_reason` values (normalized to uppercase)
+# that represent an input content-policy or Model Armor refusal. `MODEL_ARMOR`
+# and `JAILBREAK` cover Vertex AI strings outside the SDK's current enum.
+_DECISION_BLOCKED_REASONS = frozenset(
+    {
+        "SAFETY",
+        "PROHIBITED_CONTENT",
+        "BLOCKLIST",
+        "IMAGE_SAFETY",
+        "MODEL_ARMOR",
+        "JAILBREAK",
+    }
+)
+
+# The Decisions API requires `v1beta` on the Gemini Developer API (whose
+# client defaults to `v1`). On Vertex AI, `api_version` is omitted so the SDK
+# uses its default `v1beta1/projects/{project}/locations/{location}` path.
+_DECISION_DEVELOPER_API_VERSION = "v1beta"
+
 # Upper bound on a single Gemini call, including a full streamed response.
 # `HttpOptions.timeout` is in milliseconds.
 _REQUEST_TIMEOUT_MS = 300_000  # 5 minutes
@@ -160,6 +187,10 @@ _CONNECTION_LIMITS = httpx.Limits(max_keepalive_connections=64)
 # Maximum characters of an upstream error body included in the raised error's
 # message and the log message.
 _ERROR_BODY_LENGTH = 500
+
+# Maximum characters of an unrecognized Decisions API `block_reason` written
+# to warning logs.
+_MAX_BLOCK_REASON_LENGTH = 64
 
 # Redact `key=...` query parameters from upstream error bodies so API keys
 # echoed by intermediate proxies or frontends are never logged or streamed to
@@ -228,9 +259,10 @@ class GeminiError(Exception):
 class GeminiBlockedError(GeminiError):
     """Raised when Gemini blocks the prompt or the candidate on a safety rule.
 
-    `block_reason` holds the SDK enum name (`SAFETY`, `PROHIBITED_CONTENT`,
-    `BLOCKLIST`, `SPII`, `MODEL_ARMOR`, or `JAILBREAK`) so callers can map
-    any blocked call to a `refused` turn with reason `safety_blocked`.
+    `block_reason` holds the SDK enum name (`SAFETY`, `IMAGE_SAFETY`,
+    `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `MODEL_ARMOR`, or `JAILBREAK`)
+    so callers can map any blocked call to a `refused` turn with reason
+    `safety_blocked`.
     """
 
     def __init__(self, block_reason: str) -> None:
@@ -347,26 +379,56 @@ def _redact(text: str) -> str:
     return redacted
 
 
+def _extract_http_status_code(error: Exception) -> int | None:
+    """Returns the HTTP error status code carried by a `google-genai` error.
+
+    Handles both `google.genai.errors.APIError` (`.code`) and exceptions from
+    the SDK's generated resources (`.status_code`) structurally without
+    importing private SDK modules. Only 4xx/5xx status codes are returned.
+    """
+    if isinstance(error, errors.APIError):
+        return error.code
+    if type(error).__module__.startswith("google.genai."):
+        status_code = getattr(error, "status_code", None)
+        if (
+            isinstance(status_code, int)
+            and status_code >= _HTTP_CLIENT_ERROR_MIN
+        ):
+            return status_code
+    return None
+
+
+def _is_timeout_error(error: Exception) -> bool:
+    """Reports whether `error` is a timeout or wraps one as its cause."""
+    return isinstance(error, (httpx.TimeoutException, TimeoutError)) or (
+        isinstance(error.__cause__, (httpx.TimeoutException, TimeoutError))
+    )
+
+
 def _is_retryable_error(error: Exception) -> bool:
     """Reports whether a failed Gemini request can succeed when sent again.
 
-    Only a rejection that Gemini reports with an HTTP 4xx other than 408,
-    429, and 499 (a canceled request) is permanent, such as an invalid model
-    or a bad API key. Every other failure, including network errors,
-    timeouts, and credential refresh failures, is retryable, so an
-    unrecognized failure offers a retry.
+    A local Pydantic `ValidationError` (unbuildable request) or a rejection
+    that Gemini reports with an HTTP 4xx other than 408, 429, and 499 (a
+    canceled request) is permanent, such as an invalid model or a bad API
+    key. Every other failure, including network errors, timeouts, and
+    credential refresh failures, is retryable, so an unrecognized failure
+    offers a retry.
     """
-    if not isinstance(error, errors.APIError):
+    if isinstance(error, ValidationError):
+        return False
+    code = _extract_http_status_code(error)
+    if code is None:
         return True
-    if error.code in _RETRYABLE_CLIENT_ERRORS:
+    if code in _RETRYABLE_CLIENT_ERRORS:
         return True
-    return not (_HTTP_CLIENT_ERROR_MIN <= error.code < _HTTP_SERVER_ERROR_MIN)
+    return not (_HTTP_CLIENT_ERROR_MIN <= code < _HTTP_SERVER_ERROR_MIN)
 
 
 def _describe_error(error: Exception) -> str:
     """Returns the caller-facing message for a failed Gemini call."""
-    if isinstance(error, errors.APIError):
-        code = error.code
+    code = _extract_http_status_code(error)
+    if code is not None:
         if code == HTTPStatus.TOO_MANY_REQUESTS:
             return "Rate limited (429)"
         if _HTTP_SERVER_ERROR_MIN <= code < _HTTP_SERVER_ERROR_MAX:
@@ -374,7 +436,7 @@ def _describe_error(error: Exception) -> str:
         # Redact before truncating: a cut through the middle of an echoed
         # key would leave a partial key that no longer matches.
         return f"HTTP {code}: {_redact(str(error))[:_ERROR_BODY_LENGTH]}"
-    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+    if _is_timeout_error(error):
         return "Request timeout"
     if isinstance(error, ValidationError):
         # str(error) quotes the invalid input, which can be user message text,
@@ -1369,3 +1431,177 @@ async def async_gemini_request_with_thought_streaming(
     if collector.withheld_reason is not None:
         _report_withheld(collector.withheld_reason, model)
     return collector.finish()
+
+
+def _extract_decision_call_usage(
+    response: decisions.CreateDecisionResponse,
+) -> _CallUsage | None:
+    """Extracts token counts from a Decisions API response."""
+    usage = response.usage
+    if usage is None:
+        return None
+    if not isinstance(usage, BaseModel):
+        raise ValueError("Decision response usage must be an object")
+    reported = (
+        usage.total_input_tokens,
+        usage.total_cached_tokens,
+        usage.total_output_tokens,
+        usage.total_thought_tokens,
+        usage.total_tool_use_tokens,
+        usage.total_tokens,
+    )
+    if all(count is None for count in reported):
+        return None
+    if any(
+        count is not None
+        and (isinstance(count, bool) or not isinstance(count, int))
+        for count in reported
+    ):
+        raise ValueError("Decision response usage counts must be integers")
+    return _CallUsage(
+        counts=TokenCounts(
+            prompt=usage.total_input_tokens or 0,
+            candidates=usage.total_output_tokens or 0,
+            thoughts=usage.total_thought_tokens or 0,
+            total=usage.total_tokens or 0,
+            cached_content=usage.total_cached_tokens or 0,
+            tool_use_prompt=usage.total_tool_use_tokens or 0,
+        ),
+        traffic_type=None,
+    )
+
+
+def _extract_decision_block_reason(
+    response: decisions.CreateDecisionResponse,
+) -> str | None:
+    """Returns the uppercase block reason when prompt feedback set one."""
+    feedback = response.prompt_feedback
+    if feedback is None:
+        return None
+    if not isinstance(feedback, decisions.PromptFeedback):
+        raise ValueError("Decision response prompt_feedback must be an object")
+    raw_reason = feedback.block_reason
+    if raw_reason is None:
+        return None
+    if not isinstance(raw_reason, str):
+        raise ValueError(
+            "Decision response prompt_feedback.block_reason must be a string"
+        )
+    normalized = _redact(raw_reason).strip().upper()
+    return normalized or None
+
+
+def _normalize_decision_response(
+    response: decisions.CreateDecisionResponse,
+) -> DecisionResponse:
+    """Converts a Decisions API response into a typed `DecisionResponse`."""
+    raw_answers = response.answers
+    if raw_answers is None:
+        return DecisionResponse()
+    if not isinstance(raw_answers, Mapping):
+        raise ValueError("Decision response answers must be a mapping")
+    parsed: dict[str, DecisionAnswer] = {}
+    for question_id, raw_answer in raw_answers.items():
+        if isinstance(raw_answer, decisions.NoulAnswer):
+            if (
+                isinstance(raw_answer.noul, bool)
+                or not isinstance(raw_answer.noul, (int, float))
+                or not math.isfinite(raw_answer.noul)
+                or not (0.0 <= raw_answer.noul <= 1.0)
+            ):
+                raise ValueError(
+                    f"{question_id}.noul must be a finite probability in [0, 1]"
+                )
+            parsed[question_id] = NoulAnswer(probability=float(raw_answer.noul))
+        elif isinstance(raw_answer, decisions.ChoiceAnswer):
+            if not isinstance(raw_answer.choice, str):
+                raise ValueError(f"{question_id}.choice must be a string")
+            parsed[question_id] = ChoiceAnswer(choice=raw_answer.choice)
+        else:
+            answer_type = getattr(raw_answer, "type", type(raw_answer).__name__)
+            raise ValueError(
+                f"Unsupported decision answer type for {question_id!r}: "
+                f"{answer_type!r}"
+            )
+    return DecisionResponse(answers=parsed)
+
+
+async def async_gemini_decisions(
+    input_text: str,
+    questions: Mapping[str, Any],
+    model: str,
+    token_usage: TokenUsage | None = None,
+    *,
+    token_role: GeminiRole | None = None,
+) -> DecisionResponse:
+    """Sends a Decisions API request to Gemini without blocking the event loop.
+
+    Args:
+        input_text: Plain-text input evaluated against every question in
+            parallel.
+        questions: Mapping of question IDs to Decisions API question payloads.
+        model: Decision model name, such as `"gemini-decision-2"`.
+        token_usage: Optional turn totals to which this call's token counts
+            are added.
+        token_role: The role that the call runs in, or `None` for a call
+            that is not listed among the turn's token calls.
+
+    Returns:
+        A `DecisionResponse` holding the validated answers, or an empty
+        `DecisionResponse` when prompt feedback withheld the response for a
+        reason outside `_DECISION_BLOCKED_REASONS`.
+
+    Raises:
+        GeminiBlockedError: If `prompt_feedback.block_reason` reports a
+            safety, prohibited-content, blocklist, image-safety, Model Armor,
+            or jailbreak block. Token usage is recorded before raising.
+        GeminiError: If credentials are missing, the request fails, or the
+            response carries malformed answer values.
+    """
+    client = await _get_client(model)
+    api_version: str | None = (
+        None if client.vertexai else _DECISION_DEVELOPER_API_VERSION
+    )
+    try:
+        response = await client.aio.decisions.create(
+            model=model,
+            input=input_text,
+            questions=dict(questions),
+            api_version=api_version,
+        )
+    except Exception as error:
+        raise GeminiError(
+            _report_failure(_describe_error(error), model),
+            is_retryable=_is_retryable_error(error),
+        ) from error
+
+    try:
+        if not isinstance(response, decisions.CreateDecisionResponse):
+            raise ValueError("Decision response must be an object")
+        call_usage = _extract_decision_call_usage(response)
+        block_reason = _extract_decision_block_reason(response)
+    except ValueError as error:
+        raise GeminiError(
+            _report_failure(f"Invalid decision response: {error}", model),
+            is_retryable=True,
+        ) from error
+
+    _record_usage(
+        token_usage,
+        call_usage,
+        role=token_role,
+        model=model,
+        round_number=None,
+    )
+    if block_reason is not None:
+        if block_reason in _DECISION_BLOCKED_REASONS:
+            raise _report_blocked(block_reason, model)
+        _report_withheld(block_reason[:_MAX_BLOCK_REASON_LENGTH], model)
+        return DecisionResponse()
+    try:
+        return _normalize_decision_response(response)
+    except ValueError as error:
+        raise GeminiError(
+            _report_failure(f"Invalid decision response: {error}", model),
+            is_retryable=True,
+        ) from error

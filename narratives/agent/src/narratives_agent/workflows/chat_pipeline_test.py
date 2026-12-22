@@ -134,6 +134,7 @@ from narratives_agent.config_model import (
     AgentConfig,
     ChatConfig,
     DebugConfig,
+    GeminiConfig,
     GeminiRole,
     Prompts,
 )
@@ -3237,8 +3238,9 @@ async def test_synthesis_opens_the_current_request_with_the_pinned_date(
 async def test_classification_opens_its_system_instruction_with_the_pinned_date(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
-    # Test: The current date in the classify request of a turn.
-    # Situation: The turn starts on 2031-02-03, the `classify` prompt is
+    # Test: The current date in the generative classify request of a turn.
+    # Situation: The turn starts on 2031-02-03, `gemini.classify_model`
+    #   selects the generative rollback model, the `classify` prompt is
     #   configured, and classification runs with only its model call and its
     #   Model Armor screening replaced.
     # Expectation: The turn makes one classify request. Its system
@@ -3249,11 +3251,12 @@ async def test_classification_opens_its_system_instruction_with_the_pinned_date(
     _use_config(
         monkeypatch,
         AgentConfig(
+            gemini=GeminiConfig(classify_model="gemini-3.5-flash-lite"),
             prompts=Prompts(
                 classify="Classify the request.",
                 discovery="Gather data.",
                 synthesis="Write prose.",
-            )
+            ),
         ),
     )
     requests: list[dict[str, Any]] = []
