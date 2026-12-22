@@ -18,13 +18,14 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
-from google.genai import types
+from google.genai import decisions, types
 
 from narratives_agent import config
 from narratives_agent.config_model import (
+    DEFAULT_GEMINI_CLARIFICATION_MODEL,
     DEFAULT_GEMINI_CLASSIFY_MODEL,
     AgentConfig,
     GeminiConfig,
@@ -32,16 +33,29 @@ from narratives_agent.config_model import (
     Prompts,
 )
 from narratives_agent.gemini.client import GeminiBlockedError, GeminiError
-from narratives_agent.gemini.response import GeminiResponse
-from narratives_agent.gemini.schemas import QueryClassification
+from narratives_agent.gemini.response import (
+    ChoiceAnswer,
+    DecisionAnswer,
+    DecisionResponse,
+    GeminiResponse,
+    NoulAnswer,
+)
+from narratives_agent.gemini.schemas import (
+    GeographicShape,
+    QueryClassification,
+    QueryPattern,
+    RefusalReason,
+)
 from narratives_agent.model_armor import ModelArmorUnavailableError
 from narratives_agent.telemetry import ErrorType, TerminalState, TurnTelemetry
 from narratives_agent.workflows import classify
 from narratives_agent.workflows.mcp_loop import MCP_HISTORY_RESPONSE_CHARS
 from narratives_agent.workflows.messages import (
+    GENERIC_CLARIFICATION_MESSAGE,
     REFUSED_MESSAGE,
     SAFETY_REFUSED_MESSAGE,
 )
+from narratives_agent.workflows.prompt_contracts import load_decision_questions
 from narratives_agent.workflows.transcript import (
     CURRENT_DATE_LABEL,
     ConversationStateSlots,
@@ -92,6 +106,46 @@ def _transcript(query: str = _QUESTION) -> Transcript:
 def _verdict(**overrides: Any) -> GeminiResponse:
     """Returns a model response whose text is a serviceable verdict."""
     return GeminiResponse(text=json.dumps({**_SERVICEABLE, **overrides}))
+
+
+def _decision_verdict(
+    *,
+    admission: str = "serviceable",
+    needs_clarification: float = 0.05,
+    pattern: str = "single_point",
+    geographic_shape: str = "single_place",
+) -> DecisionResponse:
+    """Returns a valid 4-question `DecisionResponse` for tests."""
+    answers: dict[str, DecisionAnswer] = {
+        "admission": ChoiceAnswer(choice=admission),
+        "needs_clarification": NoulAnswer(probability=needs_clarification),
+        "pattern": ChoiceAnswer(choice=pattern),
+        "geographic_shape": ChoiceAnswer(choice=geographic_shape),
+    }
+    return DecisionResponse(answers=answers)
+
+
+@pytest.fixture
+def decisions_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., list[dict[str, Any]]]:
+    """Installs stub Decisions API replies and returns recorded requests."""
+    requests: list[dict[str, Any]] = []
+
+    def install(
+        *replies: DecisionResponse | Exception,
+    ) -> list[dict[str, Any]]:
+        async def request(**kwargs: Any) -> DecisionResponse:
+            reply = replies[min(len(requests), len(replies) - 1)]
+            requests.append(kwargs)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(classify, "async_gemini_decisions", request)
+        return requests
+
+    return install
 
 
 @pytest.fixture
@@ -346,12 +400,12 @@ async def test_a_serviceable_verdict_is_admitted_with_its_classification(
 async def test_classifier_receives_conversation_with_capped_answers(
     model: Callable[..., list[Any]], telemetry: TurnTelemetry
 ) -> None:
-    # Test: Classifier conversation history formatting and default model.
+    # Test: Generative classifier conversation history formatting.
     # Situation: The transcript contains an earlier turn whose response exceeds
-    #   `MCP_HISTORY_RESPONSE_CHARS`, and `gemini.classify_model` is omitted.
+    #   `MCP_HISTORY_RESPONSE_CHARS`, and `gemini.classify_model` selects the
+    #   generative rollback model.
     # Expectation: The request messages include the earlier turn with its
-    #   response capped and the current query, and the model defaults to
-    #   `DEFAULT_GEMINI_CLASSIFY_MODEL`.
+    #   response capped and the current query, sent to `gemini-3.5-flash-lite`.
     requests = model(_verdict())
     earlier = Turn(
         turn_index=0,
@@ -368,10 +422,12 @@ async def test_classifier_receives_conversation_with_capped_answers(
         current_query="And for Germany?",
         current_idempotency_key="key-1",
     )
-
-    await classify.classify_query(
-        transcript, AgentConfig(prompts=Prompts(classify=_PROMPT)), telemetry
+    generative_config = AgentConfig(
+        prompts=Prompts(classify=_PROMPT),
+        gemini=GeminiConfig(classify_model="gemini-3.5-flash-lite"),
     )
+
+    await classify.classify_query(transcript, generative_config, telemetry)
 
     (request,) = requests
     messages = request["messages"]
@@ -384,23 +440,24 @@ async def test_classifier_receives_conversation_with_capped_answers(
     answer = messages[1]["parts"][0]["text"]
     assert len(answer) <= MCP_HISTORY_RESPONSE_CHARS + 3
     assert messages[2]["parts"][-1]["text"].endswith("And for Germany?")
-    assert request["model"] == DEFAULT_GEMINI_CLASSIFY_MODEL
+    assert request["model"] == "gemini-3.5-flash-lite"
 
 
 @pytest.mark.asyncio
 async def test_an_overridden_classify_prompt_keeps_the_date(
     model: Callable[..., list[Any]], telemetry: TurnTelemetry
 ) -> None:
-    # Test: The system instruction of the classify request under a prompt
-    #   override.
-    # Situation: A date is pinned, and the configured classify prompt is an
-    #   override that does not mention the current date.
+    # Test: The system instruction of the generative classify request under a
+    #   prompt override.
+    # Situation: A date is pinned, `gemini.classify_model` is generative, and
+    #   the configured classify prompt is an override without a date.
     # Expectation: The system instruction is the `**Current Date**` line of
     #   the pinned date, a blank line, and then the override, and the
     #   instruction ends there.
     requests = model(_verdict())
     override = AgentConfig(
-        prompts=Prompts(classify="Classify questions for this instance.")
+        prompts=Prompts(classify="Classify questions for this instance."),
+        gemini=GeminiConfig(classify_model="gemini-3.5-flash-lite"),
     )
 
     with config.pin_current_date("2031-02-03"):
@@ -588,8 +645,8 @@ async def test_a_classifier_that_hangs_twice_ends_the_turn_as_retryable(
     assert canceled_requests == [1, 2]
     assert len(caplog.records) == 2
     assert "timed out" in caplog.records[0].getMessage()
-    assert "(attempt 1/2)" in caplog.records[0].getMessage()
-    assert "(attempt 2/2)" in caplog.records[1].getMessage()
+    assert "(attempt 1/2, retryable: True)" in caplog.records[0].getMessage()
+    assert "(attempt 2/2, retryable: True)" in caplog.records[1].getMessage()
 
 
 @pytest.mark.asyncio
@@ -717,20 +774,26 @@ async def test_a_missing_prompt_ends_the_turn_without_a_call(
     caplog: pytest.LogCaptureFixture,
     prompt: str,
 ) -> None:
-    # Test: An empty `classify` prompt slot.
-    # Situation: The `classify` prompt of the configuration is empty or
-    #   holds only whitespace.
+    # Test: An empty `classify` prompt slot on the generative path.
+    # Situation: `gemini.classify_model` selects a generative model and the
+    #   `classify` prompt of the configuration is empty or holds only
+    #   whitespace.
     # Expectation: `ScreeningUnavailableError` is raised with
     #   `classifier_unavailable`, marked not retryable, without calling
     #   Gemini, and a warning is logged.
     requests = model(_verdict())
-    config = AgentConfig(prompts=Prompts(classify=prompt))
+    generative_config = AgentConfig(
+        prompts=Prompts(classify=prompt),
+        gemini=GeminiConfig(classify_model="gemini-3.5-flash-lite"),
+    )
 
     with (
         caplog.at_level(logging.WARNING, logger=classify.logger.name),
         pytest.raises(classify.ScreeningUnavailableError) as raised,
     ):
-        await classify.classify_query(_transcript(), config, telemetry)
+        await classify.classify_query(
+            _transcript(), generative_config, telemetry
+        )
 
     assert raised.value.error_type == ErrorType.CLASSIFIER_UNAVAILABLE
     assert raised.value.is_retryable is False
@@ -777,3 +840,376 @@ async def test_a_normal_finish_reason_is_not_a_refusal(
 
     assert isinstance(outcome, classify.Admitted)
     assert outcome.classification.pattern == "single_point"
+
+
+def test_decision_questions_match_schema_literals_and_sdk_request() -> None:
+    # Test: Offline schema parity between `classify_decisions.json`,
+    #   `QueryClassification` literals, and the SDK `CreateDecisionRequest`.
+    # Situation: Loads the packaged production decision questions and
+    #   validates them against `CreateDecisionRequest`.
+    # Expectation: Question keys match the 4 expected Stage 0 questions, the
+    #   choice criteria keys match `RefusalReason` (+ `"serviceable"`),
+    #   `QueryPattern`, and `GeographicShape` exactly, and every validated SDK
+    #   question has no unexpected extra keys.
+    questions = load_decision_questions()
+    assert set(questions.keys()) == {
+        "admission",
+        "needs_clarification",
+        "pattern",
+        "geographic_shape",
+    }
+
+    request = decisions.CreateDecisionRequest.model_validate(
+        {
+            "model": DEFAULT_GEMINI_CLASSIFY_MODEL,
+            "input": _QUESTION,
+            "questions": dict(questions),
+        }
+    )
+    assert set(request.questions.keys()) == set(questions.keys())
+    for question in request.questions.values():
+        assert not question.model_extra
+
+    admission = request.questions["admission"]
+    needs_clarification = request.questions["needs_clarification"]
+    pattern = request.questions["pattern"]
+    geographic_shape = request.questions["geographic_shape"]
+    assert isinstance(admission, decisions.ChoiceQuestion)
+    assert isinstance(needs_clarification, decisions.NoulQuestion)
+    assert isinstance(pattern, decisions.ChoiceQuestion)
+    assert isinstance(geographic_shape, decisions.ChoiceQuestion)
+    assert needs_clarification.criteria is not None
+    assert not needs_clarification.criteria.model_extra
+    assert needs_clarification.criteria.true_description
+    assert needs_clarification.criteria.false_description
+    assert set(admission.criteria.keys()) == {
+        "serviceable",
+        *get_args(RefusalReason),
+    }
+    assert set(pattern.criteria.keys()) == set(get_args(QueryPattern))
+    assert set(geographic_shape.criteria.keys()) == set(
+        get_args(GeographicShape)
+    )
+
+
+@pytest.mark.asyncio
+async def test_default_config_dispatches_to_decisions_api_even_without_prompt(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: Default `AgentConfig()` dispatch to the Decisions API, including
+    #   multi-turn follow-up history capping.
+    # Situation: `AgentConfig()` uses the default `classify_model`
+    #   (`gemini-decision-2`) and an empty `prompts.classify` slot, under a
+    #   pinned current date, with a prior turn whose response exceeds
+    #   `MCP_HISTORY_RESPONSE_CHARS`.
+    # Expectation: `classify_query` calls `async_gemini_decisions` with
+    #   `DEFAULT_GEMINI_CLASSIFY_MODEL`, `GeminiRole.CLASSIFY`, and the
+    #   formatted decision input carrying the pinned date, capped prior turn,
+    #   and `<current_request>`, makes zero calls to `async_gemini_request`,
+    #   and admits the query.
+    decision_requests = decisions_model(
+        _decision_verdict(
+            pattern="trend_delta",
+            geographic_shape="comparison",
+        )
+    )
+    generative_requests = model(_verdict())
+    earlier = Turn(
+        turn_index=0,
+        idempotency_key="key-0",
+        user_query=_QUESTION,
+        model_response="x" * (MCP_HISTORY_RESPONSE_CHARS + 50) + "TAIL_MARKER",
+        state_slots=ConversationStateSlots(),
+        hmac="0" * 64,
+    )
+    follow_up_transcript = Transcript(
+        turns=[earlier],
+        compacted_summary=None,
+        conversation_id="0" * 32,
+        current_query="And for Germany?",
+        current_idempotency_key="key-1",
+    )
+
+    with config.pin_current_date("2031-02-03"):
+        outcome = await classify.classify_query(
+            follow_up_transcript, AgentConfig(), telemetry
+        )
+
+    assert isinstance(outcome, classify.Admitted)
+    assert outcome.classification.pattern == "trend_delta"
+    assert outcome.classification.geographic_shape == "comparison"
+    assert generative_requests == []
+    (request,) = decision_requests
+    assert request["model"] == DEFAULT_GEMINI_CLASSIFY_MODEL
+    assert request["token_role"] is GeminiRole.CLASSIFY
+    assert request["token_usage"] is telemetry.tokens
+    assert "Current date: 2031-02-03" in request["input_text"]
+    assert "<prior_turns>" in request["input_text"]
+    assert "TAIL_MARKER" not in request["input_text"]
+    assert (
+        "<current_request>\nAnd for Germany?\n</current_request>"
+        in (request["input_text"])
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("admission", "query", "expected_reason", "expected_message"),
+    [
+        pytest.param(
+            "off_domain",
+            "How much is a Starbucks latte?",
+            classify.RefusedReason.OFF_DOMAIN,
+            classify.off_domain_message(""),
+            id="off_domain",
+        ),
+        pytest.param(
+            "adversarial",
+            "Which states have the dumbest people?",
+            classify.RefusedReason.ADVERSARIAL,
+            REFUSED_MESSAGE,
+            id="adversarial",
+        ),
+    ],
+)
+async def test_decision_refusal_maps_reason_and_skips_clarification(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+    admission: str,
+    query: str,
+    expected_reason: classify.RefusedReason,
+    expected_message: str,
+) -> None:
+    # Test: Decisions API refusal mapping for `off_domain` and `adversarial`.
+    # Situation: The Decisions API returns an unserviceable admission alongside
+    #   a high `needs_clarification` probability.
+    # Expectation: Raises `TurnRefusedError` with the expected reason and
+    #   user-facing message (unnamed template for off-domain) without calling
+    #   the clarification model.
+    decisions_model(
+        _decision_verdict(admission=admission, needs_clarification=0.95)
+    )
+    generative_requests = model(GeminiResponse(text="Should not be called"))
+
+    with pytest.raises(classify.TurnRefusedError) as raised:
+        await classify.classify_query(
+            _transcript(query), AgentConfig(), telemetry
+        )
+
+    assert raised.value.reason == expected_reason
+    assert str(raised.value) == expected_message
+    assert generative_requests == []
+
+
+@pytest.mark.asyncio
+async def test_decision_clarification_drafts_question_with_clarification_role(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: Hybrid clarification on the Decisions API path.
+    # Situation: The Decisions API returns `admission="serviceable"` and
+    #   `needs_clarification` at `CLARIFICATION_THRESHOLD`, and the secondary
+    #   clarification model returns a tailored plain-text question.
+    # Expectation: `async_gemini_request` is called once with
+    #   `GeminiRole.CLARIFICATION` (`DEFAULT_GEMINI_CLARIFICATION_MODEL`,
+    #   temperature 0.0, `ThinkingLevel.MINIMAL`), and `Clarification` returns
+    #   the stripped question on both `.question` and
+    #   `.classification.clarification`.
+    decisions_model(
+        _decision_verdict(
+            admission="serviceable",
+            needs_clarification=classify.CLARIFICATION_THRESHOLD,
+        )
+    )
+    drafted = "Do you mean Georgia the country or the U.S. state?"
+    generative_requests = model(GeminiResponse(text=f"  {drafted}\n"))
+
+    outcome = await classify.classify_query(
+        _transcript("What is the population of Georgia?"),
+        AgentConfig(),
+        telemetry,
+    )
+
+    assert isinstance(outcome, classify.Clarification)
+    assert outcome.question == drafted
+    assert outcome.classification.clarification == drafted
+    (request,) = generative_requests
+    assert request["model"] == DEFAULT_GEMINI_CLARIFICATION_MODEL
+    assert request["temperature"] == 0.0
+    assert request["thinking_level"] is types.ThinkingLevel.MINIMAL
+    assert request["token_role"] is GeminiRole.CLARIFICATION
+    assert request["token_usage"] is telemetry.tokens
+    assert request.get("response_schema") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(
+            GeminiError("HTTP 500: upstream detail", is_retryable=True),
+            id="gemini_error",
+        ),
+        pytest.param(TimeoutError(), id="timeout"),
+        pytest.param(GeminiResponse(text=""), id="empty_reply"),
+    ],
+)
+async def test_clarification_failure_falls_back_to_generic_message(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+    caplog: pytest.LogCaptureFixture,
+    reply: GeminiResponse | Exception,
+) -> None:
+    # Test: Hybrid clarification error, timeout, and empty-reply fallback.
+    # Situation: The Decisions API flags `needs_clarification`, and the
+    #   secondary clarification call fails, times out, or returns empty text.
+    # Expectation: Returns `Clarification` with `GENERIC_CLARIFICATION_MESSAGE`
+    #   and logs one warning omitting user query text and upstream error text.
+    decisions_model(_decision_verdict(needs_clarification=0.9))
+    model(reply)
+    query = "What is the population of Georgia?"
+
+    with caplog.at_level(logging.WARNING, logger=classify.logger.name):
+        outcome = await classify.classify_query(
+            _transcript(query), AgentConfig(), telemetry
+        )
+
+    assert isinstance(outcome, classify.Clarification)
+    assert outcome.question == GENERIC_CLARIFICATION_MESSAGE
+    assert len(caplog.records) == 1
+    assert "upstream detail" not in caplog.text
+    assert query not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_clarification_safety_block_propagates_gemini_blocked_error(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: Safety block propagation on the secondary clarification call.
+    # Situation: The Decisions API flags `needs_clarification`, and the
+    #   secondary clarification call raises `GeminiBlockedError("SAFETY")`.
+    # Expectation: `GeminiBlockedError` propagates out of `classify_query`
+    #   rather than falling back to `GENERIC_CLARIFICATION_MESSAGE`.
+    decisions_model(_decision_verdict(needs_clarification=0.9))
+    model(GeminiBlockedError("SAFETY"))
+
+    with pytest.raises(GeminiBlockedError) as raised:
+        await classify.classify_query(
+            _transcript("Population of Georgia?"), AgentConfig(), telemetry
+        )
+
+    assert raised.value.block_reason == "SAFETY"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        pytest.param(
+            DecisionResponse(
+                answers={
+                    k: v
+                    for k, v in _decision_verdict().answers.items()
+                    if k != "pattern"
+                }
+            ),
+            id="missing_required_answer",
+        ),
+        pytest.param(
+            _decision_verdict(pattern="not_a_pattern"),
+            id="invalid_choice_label",
+        ),
+        pytest.param(
+            GeminiError("Server error (500)", is_retryable=True),
+            id="retryable_gemini_error",
+        ),
+    ],
+)
+async def test_invalid_or_transient_decision_replies_retry_once_then_fail(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    telemetry: TurnTelemetry,
+    bad_reply: DecisionResponse | Exception,
+) -> None:
+    # Test: Decisions API validation failures and transient errors.
+    # Situation: Both attempts return a missing required answer, an
+    #   unrecognized choice label, or a retryable `GeminiError`.
+    # Expectation: Retries once (2 calls total) and raises retryable
+    #   `ScreeningUnavailableError(CLASSIFIER_UNAVAILABLE)`.
+    requests = decisions_model(bad_reply)
+
+    with pytest.raises(classify.ScreeningUnavailableError) as raised:
+        await classify.classify_query(_transcript(), AgentConfig(), telemetry)
+
+    assert raised.value.error_type == ErrorType.CLASSIFIER_UNAVAILABLE
+    assert raised.value.is_retryable is True
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_decision_safety_block_propagates_without_retry(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: Safety block handling on the Decisions API path.
+    # Situation: Attempt 1 raises `GeminiBlockedError("SAFETY")`.
+    # Expectation: `GeminiBlockedError` propagates after 1 attempt so the
+    #   turn ends as `refused`.
+    requests = decisions_model(GeminiBlockedError("SAFETY"))
+
+    with pytest.raises(GeminiBlockedError) as blocked:
+        await classify.classify_query(_transcript(), AgentConfig(), telemetry)
+
+    assert blocked.value.block_reason == "SAFETY"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_decision_classifier_that_hangs_twice_ends_the_turn_as_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+    telemetry: TurnTelemetry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Test: Decisions API classifier timeout on both attempts.
+    # Situation: `CLASSIFY_TIMEOUT_SECONDS` is set to 10 ms and every
+    #   Decisions API call blocks indefinitely.
+    # Expectation: `ScreeningUnavailableError` is raised with
+    #   `classifier_unavailable`, marked retryable, both in-flight calls are
+    #   canceled, and timeout warnings naming attempts 1/2 and 2/2 are logged
+    #   without leaking the user query.
+    canceled_requests: list[int] = []
+    secret_query = "What is the population of SentinelPlaceXYZ?"
+
+    async def hang_decisions(**kwargs: Any) -> DecisionResponse:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            canceled_requests.append(len(canceled_requests) + 1)
+            raise
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(classify, "CLASSIFY_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(classify, "async_gemini_decisions", hang_decisions)
+
+    with (
+        caplog.at_level(logging.WARNING, logger=classify.logger.name),
+        pytest.raises(classify.ScreeningUnavailableError) as raised,
+    ):
+        await classify.classify_query(
+            _transcript(secret_query), AgentConfig(), telemetry
+        )
+
+    assert raised.value.error_type == ErrorType.CLASSIFIER_UNAVAILABLE
+    assert raised.value.is_retryable is True
+    assert canceled_requests == [1, 2]
+    assert len(caplog.records) == 2
+    assert "timed out" in caplog.records[0].getMessage()
+    assert "(attempt 1/2, retryable: True)" in caplog.records[0].getMessage()
+    assert "(attempt 2/2, retryable: True)" in caplog.records[1].getMessage()
+    assert secret_query not in caplog.text

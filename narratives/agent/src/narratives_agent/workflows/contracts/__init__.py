@@ -11,4 +11,4 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Code-owned prompt contracts appended to configured guidance prompts."""
+"""Code-owned prompt and classification contracts packaged with the agent."""

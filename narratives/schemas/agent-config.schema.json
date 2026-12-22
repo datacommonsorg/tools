@@ -22,7 +22,12 @@
           "default": "https://generativelanguage.googleapis.com/v1beta/models"
         },
         "classify_model": {
-          "description": "Model used for the classify phase. The classifier runs at minimal thinking when the model name (its final path segment, for a resource path) starts with one of the prefixes in _MINIMAL_THINKING_MODEL_PREFIXES in config_model.py, and at low thinking otherwise.",
+          "description": "Model used for the classify phase. When the model name (its final path segment, for a resource path) starts with 'gemini-decision-', classification uses the Gemini Decisions API; otherwise it uses structured JSON generation, running at minimal thinking for prefixes in _MINIMAL_THINKING_MODEL_PREFIXES in config_model.py and at low thinking otherwise.",
+          "type": "string",
+          "default": "gemini-decision-2"
+        },
+        "clarification_model": {
+          "description": "Model used to draft a plain-text clarifying question when the Decisions API classifier flags a serviceable query as needing clarification.",
           "type": "string",
           "default": "gemini-3.5-flash-lite"
         },

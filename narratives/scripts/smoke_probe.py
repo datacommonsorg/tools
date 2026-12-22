@@ -111,14 +111,16 @@ def _check_image() -> None:
     from narratives_agent.workflows.prompt_contracts import (
         ContractAddendumName,
         ContractName,
+        load_decision_questions,
         load_prompt_contract,
     )
 
     if app is None:
         _fail("narratives_agent.server.app resolved to None")
 
-    # Confirms `--no-editable` wheel packaging includes `contracts/*.md` now
-    # that `/app/src` is absent. Both names are PEP 695 `type` aliases.
+    # Confirms `--no-editable` wheel packaging includes `contracts/*.md` and
+    # `contracts/classify_decisions.json` now that `/app/src` is absent. Both
+    # names are PEP 695 `type` aliases.
     contract_names: tuple[ContractName | ContractAddendumName, ...] = (
         *get_args(ContractName.__value__),
         *get_args(ContractAddendumName.__value__),
@@ -128,6 +130,8 @@ def _check_image() -> None:
     for name in contract_names:
         if not load_prompt_contract(name):
             _fail(f"empty packaged prompt contract: {name}")
+    if not load_decision_questions():
+        _fail("empty packaged decision contract: classify_decisions.json")
 
     # Explicitly loads `defaults/` because `GET /` falls back silently to
     # identical `ChatConfig()` defaults when `defaults/` is missing.
