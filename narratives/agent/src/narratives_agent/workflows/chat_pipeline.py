@@ -661,7 +661,7 @@ async def run_synthesis_phase(
     emitted. When the digest has data, the model opens with a title line,
     which is taken off the stream and emitted as a `TitleFrame` before the
     first block; a turn without data gets no title. A parsed Data gaps block
-    is accepted only when the digest has data and carries missing-data notes,
+    is emitted only when the digest has data and carries missing-data notes,
     and is dropped otherwise. When the digest has data
     and no chart block was emitted, at most one default chart from the
     primary result is appended. Opening the stream and reading each chunk
@@ -757,7 +757,7 @@ async def run_synthesis_phase(
         resolve_chart=lambda spec: _resolve_chart_block(
             spec, discovery, ctx.cache
         ),
-        should_accept_data_gaps=(
+        should_emit_data_gaps=(
             discovery.has_data and bool(discovery.digest.missing_notes)
         ),
     )

@@ -163,7 +163,7 @@ class BlockSplitter:
     `DataGapsCollector` reads across blank lines until a line that is not
     part of it, a fence line, a heading line, or the end of the stream. The
     block is emitted as one text block that also carries the parsed
-    `DataGaps`, unless `should_accept_data_gaps` is `False`, in which case a
+    `DataGaps`, unless `should_emit_data_gaps` is `False`, in which case a
     parsed Data gaps block is dropped rather than emitted; when a label lists
     no measure, its lines are split into paragraphs as any other text. A chart
     block opens
@@ -189,14 +189,14 @@ class BlockSplitter:
         on_block: Receives each completed `TextBlock` or `ChartBlock`.
         resolve_chart: Resolves a parsed specification, or returns a
             `ChartRejection` when the chart cannot be drawn.
-        should_accept_data_gaps: Whether a parsed Data gaps block is emitted.
+        should_emit_data_gaps: Whether a parsed Data gaps block is emitted.
             When `False`, a parsed Data gaps block is dropped instead of
             reaching the reader or the signed transcript.
     """
 
     on_block: BlockCallback
     resolve_chart: ChartResolver
-    should_accept_data_gaps: bool = True
+    should_emit_data_gaps: bool = True
     _text_blocks: list[str] = field(
         default_factory=list, init=False, repr=False
     )
@@ -279,7 +279,7 @@ class BlockSplitter:
         Processes the last line, drops a chart fence that is still open and
         counts it in `charts_rejected`, and closes the Data gaps block that
         is still open (emitting or dropping it according to
-        `should_accept_data_gaps`, or splitting its lines when it lists no
+        `should_emit_data_gaps`, or splitting its lines when it lists no
         measure) or flushes the last paragraph. After
         it, `feed` raises and a second `finish` does nothing, while
         `append_chart` may still add server-supplied charts.
@@ -455,7 +455,7 @@ class BlockSplitter:
 
         A block that lists no measure is not a Data gaps block, so its
         lines are split as ordinary text; the label line does not open a
-        second block. When `should_accept_data_gaps` is `False`, a parsed
+        second block. When `should_emit_data_gaps` is `False`, a parsed
         Data gaps block is dropped so an ungrounded section does not reach
         the reader or the signed transcript.
         """
@@ -465,8 +465,10 @@ class BlockSplitter:
             for line in collector.lines:
                 self._consume_plain_line(line)
             return
-        if not self.should_accept_data_gaps:
-            logger.info("Data gaps block dropped: data gaps are not accepted")
+        if not self.should_emit_data_gaps:
+            logger.info(
+                "Data gaps block dropped: data gaps are disabled for this turn"
+            )
             return
         self._emit_text("\n".join(collector.lines).strip(), data_gaps)
 

@@ -1099,10 +1099,10 @@ def test_only_the_first_label_opens_a_data_gaps_block() -> None:
         "label_without_list_stays_prose",
     ],
 )
-def test_unaccepted_data_gaps_blocks_are_dropped_without_dropping_prose(
+def test_data_gaps_blocks_are_dropped_when_emitting_is_disabled(
     text: str, expected_text_blocks: list[str], expected_charts: int
 ) -> None:
-    # Test: Gating of parsed Data gaps blocks when `should_accept_data_gaps`
+    # Test: Gating of parsed Data gaps blocks when `should_emit_data_gaps`
     #   is `False`.
     # Situation: A stream contains a trailing Data gaps block, a Data gaps
     #   block followed by a paragraph, a Data gaps block followed by a chart,
@@ -1114,7 +1114,7 @@ def test_unaccepted_data_gaps_blocks_are_dropped_without_dropping_prose(
     splitter = BlockSplitter(
         recorder.record_block,
         recorder.resolve,
-        should_accept_data_gaps=False,
+        should_emit_data_gaps=False,
     )
     for start in range(0, len(text), 3):
         splitter.feed(text[start : start + 3])
