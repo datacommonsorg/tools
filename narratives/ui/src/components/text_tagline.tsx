@@ -21,6 +21,7 @@
 
 import { useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { BUTTON_FILLED_CLASSES } from '@/src/components/button_classes';
 import { Link } from '@/src/components/link';
 import { TAGLINE_DIALOG_DISMISS_LABEL } from '@/src/config/copy_landing';
 import type { TaglineLink } from '@/src/config/instance_config';
@@ -89,14 +90,14 @@ export function TaglineText({ tagline, link }: TaglineTextProps) {
             {link.sources && (
               <Link
                 href={link.sources.href}
-                className="flex items-center h-14 px-6 rounded-full text-body-large-emphasized text-theme-primary hover:bg-button-hover transition-colors"
+                className="flex items-center h-14 px-6 rounded-full text-body-large-emphasized text-theme-primary hover:bg-button-hover motion-safe:transition-colors"
               >
                 {link.sources.label}
               </Link>
             )}
             <button
               type="button"
-              className="h-14 px-6 rounded-full text-body-large-emphasized bg-theme-primary text-on-theme-primary hover:opacity-90 transition-opacity"
+              className={BUTTON_FILLED_CLASSES}
               onClick={() => dialogRef.current?.close()}
             >
               {TAGLINE_DIALOG_DISMISS_LABEL}

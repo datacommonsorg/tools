@@ -99,7 +99,7 @@ function SubTabs({ tabs, activeId, onChange }: SubTabsProps) {
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.id)}
-            className={`px-4 py-2 text-label-large border-b-2 -mb-px transition-colors cursor-pointer ${
+            className={`min-h-11 px-4 py-2 text-label-large border-b-2 -mb-px motion-safe:transition-colors ${
               active
                 ? 'border-theme-primary text-theme-primary'
                 : 'border-transparent text-on-surface-variant hover:text-on-surface'

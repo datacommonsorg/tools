@@ -62,3 +62,25 @@ styles.
 - Config files (`*.config.*`) and `scripts/**` are exempt. Vite loads
   `ui/vite.config.ts` before the alias exists, and scripts run directly in
   Node, where `@/` is not defined.
+
+## 3. Accessibility — compact touch targets
+
+The root [`FRONTEND.md`](../FRONTEND.md) §6 sets a 44×44 CSS px minimum for
+interactive controls. That figure is the Level AAA
+[WCAG 2.2 SC 2.5.5 Target Size (Enhanced)](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html).
+The Level AA requirement,
+[WCAG 2.2 SC 2.5.8 Target Size (Minimum)](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html),
+is 24×24 CSS px.
+
+- **Compact text buttons may have a 28px minimum height** instead of 44px. Use
+  `BUTTON_COMPACT_CLASSES` from `src/components/button_classes.ts`
+  (`min-h-7 py-1`). They are for dense lists of text actions, such as the follow-up
+  questions under an answer.
+- 28px stays above the 24px AA minimum, so these targets meet SC 2.5.8 on
+  size alone and do not rely on its spacing exception.
+- All other controls keep the 44px minimum. New icon-only buttons use
+  `ButtonIcon` from `src/components/button_icon.tsx`, whose sizes either
+  measure 44px or more, or pad the hit area out to 44px with a pseudo-element.
+  The toast close button and the prompt's submit button keep their own markup:
+  the toast needs an inverse-surface hover, and the submit button changes type
+  while a response streams.

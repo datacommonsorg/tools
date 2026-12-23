@@ -20,6 +20,7 @@
 
 import { ArrowRight, X } from 'lucide-react';
 import { type ReactNode, useEffect } from 'react';
+import { ButtonIcon } from '@/src/components/button_icon';
 import { NewChatIcon } from '@/src/components/icons';
 import { Link } from '@/src/components/link';
 import { Tooltip } from '@/src/components/tooltip';
@@ -76,14 +77,13 @@ export function MenuDrawer() {
         {/* Close (✕) — top-right corner. */}
         <div className="flex items-center justify-end px-2 py-2 shrink-0">
           <Tooltip label="Close menu" placement="bottom">
-            <button
-              type="button"
-              aria-label="Close menu"
+            <ButtonIcon
+              label="Close menu"
               onClick={closeDrawer}
-              className="w-11 h-11 flex items-center justify-center rounded-full text-subtle hover:bg-button-hover transition-colors"
+              className="text-subtle"
             >
               <X strokeWidth={1.5} aria-hidden="true" />
-            </button>
+            </ButtonIcon>
           </Tooltip>
         </div>
 
@@ -165,7 +165,7 @@ function MenuItem({ icon, label, onClick }: Readonly<MenuItemProps>) {
     <button
       type="button"
       onClick={onClick}
-      className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left bg-transparent border-0 hover:bg-surface-soft transition-colors"
+      className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left bg-transparent border-0 hover:bg-surface-soft motion-safe:transition-colors"
     >
       <span className="flex items-center gap-3 text-muted">
         {icon}
