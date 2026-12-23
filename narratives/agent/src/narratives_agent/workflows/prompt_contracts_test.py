@@ -825,9 +825,10 @@ def test_synthesis_contract_lays_out_relationships_by_what_data_covers() -> (
     # Expectation: All places of a kind get one two-measure table per group
     #   with no chart beside it and one scatter as the last chart; a few
     #   named places follow "Comparing several places" with no scatter; the
-    #   finding carries a woven scope phrase instead of a separate note,
-    #   never a yes or no on correlation; ranking charts no longer sit
-    #   beside group tables; and the directives say the same.
+    #   opening or finding carries an explicit non-causation statement
+    #   instead of a detached disclaimer footnote, never a yes or no on
+    #   correlation; ranking charts no longer sit beside group tables; and
+    #   the directives say the same.
     flattened = " ".join(load_prompt_contract("synthesis").split())
     directives = " ".join(
         directive.synthesis
@@ -842,10 +843,16 @@ def test_synthesis_contract_lays_out_relationships_by_what_data_covers() -> (
         "Do not draw a scatter: a scatter needs every place of a kind."
     ) in flattened
     assert (
-        "say once, in a few words, that it compares the places side by side "
-        "rather than measuring a correlation or causal link"
+        "state explicitly and directly both that the answer compares the "
+        "places side by side rather than measuring a statistical correlation "
+        "and that comparing the figures or observing parallel or diverging "
+        "trends does not establish causation or show that one causes the other"
     ) in flattened
-    assert "belongs to the finding, never a separate note" in flattened
+    assert (
+        "Keep this statement in the opening or finding as a scope "
+        "description of what the figures show, never as a detached disclaimer "
+        "footnote or a system-capability remark."
+    ) in flattened
     assert 'Never answer "yes" or "no" to whether one exists' in flattened
     assert "chart each variable as its own `ranking`" not in flattened
     assert "go together" not in flattened
@@ -853,10 +860,14 @@ def test_synthesis_contract_lays_out_relationships_by_what_data_covers() -> (
     assert "never on the chart itself" in flattened
     assert 'follow "Relationships between two measures" instead' in flattened
     assert "chart a `ranking` for each variable" not in directives
-    assert "rather than measuring a correlation or causal link" in directives
-    assert "rather than measuring a correlation or causal link" in (
-        pattern_guidance._NAMED_PLACE_CORRELATION_SYNTHESIS
-    )
+    assert (
+        "does not measure a statistical correlation and does not establish "
+        "causation or show that one measure causes the other"
+    ) in directives
+    assert (
+        "does not measure a statistical correlation and does not establish "
+        "causation or show that one measure causes the other"
+    ) in pattern_guidance._NAMED_PLACE_CORRELATION_SYNTHESIS
 
 
 def test_relationship_answers_skip_a_scatter_that_cannot_be_drawn() -> None:
@@ -900,8 +911,9 @@ def test_synthesis_contract_lays_out_a_relationship_within_one_place() -> None:
     # Situation: The synthesis contract the model receives.
     # Expectation: "Relationships between two measures" gives a third
     #   layout for one place over time: an opening on how each measure
-    #   moved, a block per measure with its own line chart, no scatter, and
-    #   a scope phrase about two histories rather than about places.
+    #   moved and the non-causation statement, a block per measure with its
+    #   own line chart, no scatter, and an explicit non-causation example
+    #   for two histories rather than places.
     flattened = " ".join(load_prompt_contract("synthesis").split())
 
     assert (
@@ -909,6 +921,7 @@ def test_synthesis_contract_lays_out_a_relationship_within_one_place() -> None:
         "there are no places to compare, so set the two measures' histories "
         "side by side."
     ) in flattened
+    assert "and include the non-causation statement below." in flattened
     assert (
         "Then give each measure its own section heading, short list, and "
         '`line` chart, as "Charts" describes, never one list for both. Do '
@@ -918,6 +931,151 @@ def test_synthesis_contract_lays_out_a_relationship_within_one_place() -> None:
         "For one place over time, say instead that it sets the two "
         "histories side by side"
     ) in flattened
+    assert (
+        "Placing the two histories together does not measure a statistical "
+        "correlation or show that one causes the other."
+    ) in flattened
+
+
+def _flatten_synthesis_section(contract: str, heading: str) -> str:
+    """Returns `### <heading>` from `contract`, whitespace-joined."""
+    _, found, remainder = contract.partition(f"### {heading}\n")
+    assert found, f"Missing heading '### {heading}' in synthesis contract"
+    section, _, _ = remainder.partition("\n### ")
+    return " ".join(section.split())
+
+
+def test_synthesis_contract_requires_explicit_non_causation_statements() -> (
+    None
+):
+    # Test: Explicit non-causation rules for relationships and multi-indicator
+    #   comparisons.
+    # Situation: The `### Relationships between two measures` and
+    #   `### Comparing several places` sections of
+    #   `load_prompt_contract("synthesis")`.
+    # Expectation: Relationship wording requires an explicit non-causation
+    #   statement across cohort, named-place, and single-place-over-time
+    #   layouts even when the question asks only to compare, and requires a
+    #   direct standalone opening sentence for sensitive health, medical,
+    #   demographic, or policy comparisons. Multi-indicator comparisons carry
+    #   the same non-causation rule, while ordinary single-indicator
+    #   comparisons omit it.
+    contract = load_prompt_contract("synthesis")
+    relationships = _flatten_synthesis_section(
+        contract, "Relationships between two measures"
+    )
+    comparisons = _flatten_synthesis_section(
+        contract, "Comparing several places"
+    )
+
+    assert (
+        "Include this non-causation statement even when the question asks "
+        "only to compare the two measures rather than asking about causation"
+    ) in relationships
+    assert (
+        "This side-by-side comparison does not measure a statistical "
+        "correlation or establish that one causes the other."
+    ) in relationships
+    assert (
+        "Comparing the seven economies side by side shows how they rank on "
+        "each measure, without measuring a statistical correlation or "
+        "establishing causation."
+    ) in relationships
+    assert (
+        "Placing the two histories together does not measure a statistical "
+        "correlation or show that one causes the other."
+    ) in relationships
+    assert (
+        "For health, medical, demographic, or policy comparisons where a "
+        "causal misreading is especially likely"
+    ) in relationships
+    assert (
+        "state non-causation plainly as its own direct sentence in the "
+        "opening rather than tucking it into a brief trailing clause"
+    ) in relationships
+    assert (
+        "Observing both trends over the same period does not establish a "
+        "causal link or show that one causes the other."
+    ) in relationships
+
+    assert (
+        "When a multi-indicator comparison sets two distinct indicators side "
+        "by side"
+    ) in comparisons
+    assert (
+        "state that comparing the measures or observing parallel trends does "
+        "not establish that one causes the other, even when the question "
+        "asks only to compare them"
+    ) in comparisons
+    assert (
+        "Ordinary single-indicator comparisons (such as comparing one metric "
+        "across two countries) do not carry a non-causation disclaimer."
+    ) in comparisons
+
+
+def test_synthesis_contract_bans_strong_coupling_idioms() -> None:
+    # Test: Prohibition of strong coupling idioms and direction toward
+    #   measured tendency wording.
+    # Situation: The `### Relationships between two measures` and
+    #   `### Comparing several places` sections of
+    #   `load_prompt_contract("synthesis")`.
+    # Expectation: Relationship wording directs measured tendency phrasing,
+    #   explicitly bans all listed strong coupling idioms (not merely
+    #   repeating them), removes the old soft `"never repeat one phrase"`
+    #   wording, keeps `"go hand in hand with"` and `"go together"` absent,
+    #   and multi-indicator comparison wording also forbids strong coupling
+    #   idioms.
+    contract = load_prompt_contract("synthesis")
+    relationships = _flatten_synthesis_section(
+        contract, "Relationships between two measures"
+    )
+    comparisons = _flatten_synthesis_section(
+        contract, "Comparing several places"
+    )
+
+    assert (
+        "Use measured, descriptive tendency wording grounded in what the "
+        "group medians or series show"
+    ) in relationships
+    assert "Never use strong coupling idioms" in relationships
+    for idiom in (
+        '"go hand in hand"',
+        '"closely tied"',
+        '"closely linked"',
+        '"track closely"',
+        '"move in lockstep"',
+        '"tightly coupled"',
+    ):
+        assert idiom in relationships
+    assert "not even once" in relationships
+    assert "never repeat one phrase" not in relationships
+    assert "go hand in hand with" not in relationships
+    assert "go together" not in relationships
+
+    assert (
+        'avoid strong coupling idioms ("go hand in hand", "closely tied")'
+    ) in comparisons
+
+
+def test_default_synthesis_prompt_allows_non_causation_scope_statements() -> (
+    None
+):
+    # Test: Alignment of Grounding rule 6 in `defaults/prompts/synthesis.md`
+    #   with the synthesis contract's non-causation rules.
+    # Situation: The comment-stripped shipped default `synthesis.md` prompt.
+    # Expectation: Grounding rule 6 explicitly recognizes the non-causation
+    #   statement in relationship and multi-indicator comparison openings or
+    #   findings as a required scope statement describing the figures, not
+    #   the system.
+    guidance = " ".join(_read_default_prompt("synthesis").split())
+
+    assert (
+        "The non-causation statement that a relationship or multi-indicator "
+        "comparison answer places in its opening or finding (that comparing "
+        "the figures or histories side by side does not measure a "
+        "statistical correlation or establish causation) describes the "
+        "figures, not the system, and is such a required scope statement."
+    ) in guidance
 
 
 def test_one_end_of_a_cross_variable_ranking_is_answered_alone() -> None:
@@ -1681,4 +1839,47 @@ def test_synthesis_charts_no_source_of_an_unchartable_table() -> None:
     assert (
         'A table marked "do not chart it" is never charted, and no table it '
         "is derived from is charted in its place"
+    ) in synthesis
+
+
+def test_discovery_contract_scopes_missing_for_partial_relations() -> None:
+    # Test: Turn-scoped `missing` and partial two-indicator relationships in
+    #   `contracts/discovery.md`.
+    # Situation: The discovery contract the model receives.
+    # Expectation: Step 3 scopes `missing` strictly to the current turn,
+    #   forbids carrying over unavailable measures from earlier turns, and
+    #   directs partial `submit_specification` plus `missing` instead of
+    #   `report_unavailable` when one indicator of a multi-indicator
+    #   comparison or relationship lacks observations.
+    discovery = " ".join(load_prompt_contract("discovery").split())
+
+    assert (
+        "only indicators or dimensions the current turn asked for that do "
+        "not exist; leave it empty when the current turn narrows to "
+        "indicators that have data, never carrying over unavailable measures "
+        "from earlier turns"
+    ) in discovery
+    assert (
+        "one indicator of a multi-indicator comparison or relationship lacks "
+        "observations after fallbacks"
+    ) in discovery
+    assert "one of two indicators in a relationship" in discovery
+
+
+def test_synthesis_contract_scopes_data_gaps_to_current_turn() -> None:
+    # Test: Turn-scoped `**Data gaps**` guidance in `contracts/synthesis.md`.
+    # Situation: The synthesis contract the model receives.
+    # Expectation: `### Caveats and missing data` restricts `**Data gaps**`
+    #   items to the current turn's `MISSING DATA` notes and forbids writing
+    #   a `**Data gaps**` section or carrying over missing-data caveats from
+    #   earlier turns when the current turn has no `MISSING DATA` section.
+    synthesis = " ".join(load_prompt_contract("synthesis").split())
+
+    assert "List only what the current turn's MISSING DATA notes name" in (
+        synthesis
+    )
+    assert (
+        "When the current turn has no MISSING DATA section, write no "
+        "`**Data gaps**` section and do not carry over unavailable measures "
+        "or missing-data caveats from earlier turns."
     ) in synthesis

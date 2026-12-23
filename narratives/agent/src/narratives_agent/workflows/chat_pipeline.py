@@ -660,7 +660,9 @@ async def run_synthesis_phase(
     resolved against the turn's table inventory and cache before it is
     emitted. When the digest has data, the model opens with a title line,
     which is taken off the stream and emitted as a `TitleFrame` before the
-    first block; a turn without data gets no title. When the digest has data
+    first block; a turn without data gets no title. A parsed Data gaps block
+    is emitted only when the digest has data and carries missing-data notes,
+    and is dropped otherwise. When the digest has data
     and no chart block was emitted, at most one default chart from the
     primary result is appended. Opening the stream and reading each chunk
     are bounded by `SYNTHESIS_CHUNK_TIMEOUT_SECONDS`, so a stalled stream
@@ -754,6 +756,9 @@ async def run_synthesis_phase(
         on_block=lambda block: ctx.emit(BlockContentFrame(block=block)),
         resolve_chart=lambda spec: _resolve_chart_block(
             spec, discovery, ctx.cache
+        ),
+        should_emit_data_gaps=(
+            discovery.has_data and bool(discovery.digest.missing_notes)
         ),
     )
     extractor = TitleExtractor(

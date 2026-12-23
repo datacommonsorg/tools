@@ -460,7 +460,9 @@ def test_the_correlation_directive_relates_and_never_divides(
 ) -> None:
     # Test: The correlation directive.
     # Situation: The `correlation` directive for each phase.
-    # Expectation: The discovery half specifies `relate_cohorts`, and
+    # Expectation: The discovery half specifies `relate_cohorts` and directs
+    #   partial single-indicator analysis plus recording the unavailable
+    #   indicator in `missing` when only one indicator has observations;
     #   neither half names a ratio, the quotient of two indicators that the
     #   relation replaces.
     directive = pattern_guidance.build_pattern_directive(
@@ -469,6 +471,10 @@ def test_the_correlation_directive_relates_and_never_divides(
 
     if phase == "discovery":
         assert "`relate_cohorts`" in directive
+        assert "When only one of the two indicators has observations" in (
+            directive
+        )
+        assert "record the unavailable indicator in `missing`" in directive
     assert "ratio" not in directive
 
 
@@ -512,8 +518,10 @@ def test_a_single_place_correlation_is_written_as_two_histories() -> None:
     #   over time.
     # Expectation: The directive sends the answer to the one-place layout
     #   of "Relationships between two measures", with a block per
-    #   indicator. It does not send the answer to "Comparing several
-    #   places", names no leading place, and asks for no `scatter` chart.
+    #   indicator, and states the non-causation requirement for placing two
+    #   histories side by side. It does not send the answer to "Comparing
+    #   several places", names no leading place, and asks for no `scatter`
+    #   chart.
     directive = pattern_guidance.build_pattern_directive(
         _make_classification("correlation", "single_place"),
         "synthesis",
@@ -527,10 +535,52 @@ def test_a_single_place_correlation_is_written_as_two_histories() -> None:
     assert "each indicator's own section heading, short list, and chart" in (
         directive
     )
-    assert "rather than measuring a correlation or causal link" in directive
+    assert (
+        "placing the two histories side by side does not measure a "
+        "statistical correlation and does not establish causation or show "
+        "that one measure causes the other"
+    ) in directive
     assert '"Comparing several places"' not in directive
     assert "leading place" not in directive
     assert "`scatter`" not in directive
+
+
+@pytest.mark.parametrize(
+    ("shape", "has_cohort_table"),
+    [
+        ("child_places", True),
+        ("comparison", False),
+        ("single_place", False),
+    ],
+)
+def test_correlation_directives_enforce_non_causation_and_phrasing(
+    shape: str,
+    has_cohort_table: bool,
+) -> None:
+    # Test: Non-causation and measured phrasing rules across all three
+    #   correlation synthesis directives.
+    # Situation: A `correlation` classification rendered for cohort,
+    #   named-place comparison, and single-place-over-time synthesis.
+    # Expectation: Each directive states that the comparison or histories
+    #   do not measure a statistical correlation or establish causation even
+    #   when asked only to compare, directs measured tendency wording, and
+    #   forbids strong coupling idioms such as `"go hand in hand"` and
+    #   `"closely tied"`.
+    directive = pattern_guidance.build_pattern_directive(
+        _make_classification("correlation", shape),
+        "synthesis",
+        has_cohort_table=has_cohort_table,
+    )
+
+    assert (
+        "does not measure a statistical correlation and does not establish "
+        "causation or show that one measure causes the other, even when the "
+        "question asks only to compare them."
+    ) in directive
+    assert (
+        "Use measured tendency wording and avoid strong coupling idioms such "
+        'as "go hand in hand" or "closely tied".'
+    ) in directive
 
 
 def test_a_correlation_over_a_cohort_keeps_its_scatter_directive() -> None:
