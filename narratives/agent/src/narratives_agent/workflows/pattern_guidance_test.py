@@ -460,7 +460,9 @@ def test_the_correlation_directive_relates_and_never_divides(
 ) -> None:
     # Test: The correlation directive.
     # Situation: The `correlation` directive for each phase.
-    # Expectation: The discovery half specifies `relate_cohorts`, and
+    # Expectation: The discovery half specifies `relate_cohorts` and directs
+    #   partial single-indicator analysis plus recording the unavailable
+    #   indicator in `missing` when only one indicator has observations;
     #   neither half names a ratio, the quotient of two indicators that the
     #   relation replaces.
     directive = pattern_guidance.build_pattern_directive(
@@ -469,6 +471,10 @@ def test_the_correlation_directive_relates_and_never_divides(
 
     if phase == "discovery":
         assert "`relate_cohorts`" in directive
+        assert "When only one of the two indicators has observations" in (
+            directive
+        )
+        assert "record the unavailable indicator in `missing`" in directive
     assert "ratio" not in directive
 
 

@@ -933,11 +933,13 @@ industry, population by age):
   with a backslash (`**Data gaps**\`) so the next line starts below it,
   then "These measures are not available in Data Commons:" on the next
   line, followed by a short bulleted list of the measures named as a
-  reader would. List only what the MISSING DATA notes name, and never
-  repeat the list earlier in the answer. When every item shares a
+  reader would. List only what the current turn's MISSING DATA notes name,
+  and never repeat the list earlier in the answer. When every item shares a
   qualifier (global figures, a place, a period), put it in that line once
   instead of in each item: "Global figures for these measures are not
-  available in Data Commons:".
+  available in Data Commons:". When the current turn has no MISSING DATA
+  section, write no `**Data gaps**` section and do not carry over
+  unavailable measures or missing-data caveats from earlier turns.
 - Never set a list of three or more items between dashes inside a
   sentence; use a bulleted list instead.
 

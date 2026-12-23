@@ -311,7 +311,9 @@ Otherwise, the request runs through the agent loop in five steps:
    `intro` and the measures as `items`, both in plain text. The app shows
    that list as a "Data gaps" section after the answer's blocks and above
    the citations, and does not render the block's Markdown. A label that no
-   list follows stays ordinary text. Resolution is set membership against
+   list follows stays ordinary text. When the turn has no data or its digest
+   carries no missing-data notes, a parsed Data gaps block is dropped rather
+   than emitted. Resolution is set membership against
    the turn cache: an unknown table, a place or date the table does not hold, a
    unit mismatch across the tables on one axis, a `line` whose date bounds
    leave a charted table without a place holding two dates, or a kind the

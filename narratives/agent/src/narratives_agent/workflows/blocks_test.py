@@ -1063,6 +1063,75 @@ def test_only_the_first_label_opens_a_data_gaps_block() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected_text_blocks", "expected_charts"),
+    [
+        (
+            "Total fertility rate ranged from 1.44 to 6.03.\n\n"
+            f"**Data gaps**\\\n{_GAPS_INTRO}\n- Female literacy rate",
+            ["Total fertility rate ranged from 1.44 to 6.03."],
+            0,
+        ),
+        (
+            "Intro.\n\n"
+            f"**Data gaps**\\\n{_GAPS_INTRO}\n- Female literacy rate\n\n"
+            "Following paragraph.",
+            ["Intro.", "Following paragraph."],
+            0,
+        ),
+        (
+            "Intro.\n\n"
+            f"**Data gaps**\\\n{_GAPS_INTRO}\n- Female literacy rate\n"
+            f"```chart\n{_CHART}\n```",
+            ["Intro."],
+            1,
+        ),
+        (
+            f"Intro.\n\n**Data gaps**\\\n{_GAPS_INTRO}\n\nNot a list.",
+            ["Intro.", f"**Data gaps**\\\n{_GAPS_INTRO}", "Not a list."],
+            0,
+        ),
+    ],
+    ids=[
+        "trailing_data_gaps_dropped",
+        "prose_after_dropped_block_preserved",
+        "chart_after_dropped_block_preserved",
+        "label_without_list_stays_prose",
+    ],
+)
+def test_data_gaps_blocks_are_dropped_when_emitting_is_disabled(
+    text: str, expected_text_blocks: list[str], expected_charts: int
+) -> None:
+    # Test: Gating of parsed Data gaps blocks when `should_emit_data_gaps`
+    #   is `False`.
+    # Situation: A stream contains a trailing Data gaps block, a Data gaps
+    #   block followed by a paragraph, a Data gaps block followed by a chart,
+    #   or a bare Data gaps label with no bulleted list.
+    # Expectation: Every parsed Data gaps block is dropped from emitted
+    #   blocks and `splitter.text` while surrounding prose, following charts,
+    #   sequential block indexes, and non-list prose stay intact.
+    recorder = _Recorder()
+    splitter = BlockSplitter(
+        recorder.record_block,
+        recorder.resolve,
+        should_emit_data_gaps=False,
+    )
+    for start in range(0, len(text), 3):
+        splitter.feed(text[start : start + 3])
+    splitter.finish()
+
+    text_blocks = [
+        block for block in recorder.blocks if isinstance(block, TextBlock)
+    ]
+    assert [block.markdown for block in text_blocks] == expected_text_blocks
+    assert all(block.data_gaps is None for block in text_blocks)
+    assert [block.index for block in recorder.blocks] == list(
+        range(len(recorder.blocks))
+    )
+    assert splitter.charts_emitted == expected_charts
+    assert splitter.text == "\n\n".join(expected_text_blocks)
+
+
 # One more chart block than an answer may hold.
 _CHARTS_OVER_THE_CAP = "\n\n".join(
     f"```chart\n{_CHART}\n```" for _ in range(MAX_CHARTS_PER_TURN + 1)
