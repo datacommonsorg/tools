@@ -33,8 +33,8 @@ describe('Modal', () => {
     // Test: Controlled open state.
     // Situation: The modal renders closed, then open, then closed again.
     // Expectation: The native dialog's `open` follows the prop, the dialog
-    //   is named by its labelling element, and opening focuses the dialog
-    //   itself rather than its first control.
+    //   is named by its labelling element, and opening focuses the scroll
+    //   area that wraps the content rather than its first control.
     const renderModal = (open: boolean) => (
       <Modal open={open} onClose={vi.fn()} aria-labelledby="title">
         <h2 id="title">Title</h2>
@@ -47,7 +47,9 @@ describe('Modal', () => {
     rerender(renderModal(true));
     expect(getDialog().open).toBe(true);
     expect(screen.getByRole('dialog', { name: 'Title' })).toBe(getDialog());
-    expect(document.activeElement).toBe(getDialog());
+    const content = getDialog().firstElementChild;
+    expect(content?.classList.contains('overflow-y-auto')).toBe(true);
+    expect(document.activeElement).toBe(content);
 
     rerender(renderModal(false));
     expect(getDialog().open).toBe(false);
@@ -87,6 +89,24 @@ describe('Modal', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('ignores a stale close event while the dialog is open', () => {
+    // Test: Close event queued before the modal reopened.
+    // Situation: `open` goes false and back to true, and the `close` event
+    //   from the first close fires after the dialog has reopened.
+    // Expectation: onClose is not called, and the dialog stays open.
+    const onClose = vi.fn();
+    render(
+      <Modal open onClose={onClose} aria-labelledby="title">
+        <h2 id="title">Title</h2>
+      </Modal>,
+    );
+    const dialog = getDialog();
+
+    dialog.dispatchEvent(new Event('close'));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.open).toBe(true);
+  });
+
   it('sets the native closedby from closedBy', () => {
     // Test: Modal that Escape closes but a backdrop click does not.
     // Situation: The modal is open with `closedBy="closerequest"`.
@@ -107,8 +127,9 @@ describe('Modal', () => {
 
   it('uses the widest width unless one is given', () => {
     // Test: Card width.
-    // Situation: One modal uses the default width, another sets its own.
-    // Expectation: The default is `max-w-198`; a given width replaces it.
+    // Situation: One modal uses the default width, another sets `md`.
+    // Expectation: The default `lg` is `max-w-198`; `md` replaces it with
+    //   `max-w-160`.
     const { rerender } = render(
       <Modal open onClose={vi.fn()} aria-labelledby="title">
         <h2 id="title">Title</h2>
@@ -117,11 +138,48 @@ describe('Modal', () => {
     expect(getDialog().classList.contains('max-w-198')).toBe(true);
 
     rerender(
-      <Modal open onClose={vi.fn()} aria-labelledby="title" width="max-w-160">
+      <Modal open onClose={vi.fn()} aria-labelledby="title" width="md">
         <h2 id="title">Title</h2>
       </Modal>,
     );
     expect(getDialog().classList.contains('max-w-160')).toBe(true);
     expect(getDialog().classList.contains('max-w-198')).toBe(false);
+  });
+
+  it('portals the dialog to document.body', () => {
+    // Test: Portal target.
+    // Situation: The modal renders inside a container.
+    // Expectation: The `<dialog>` is a child of `document.body`, outside the
+    //   render container.
+    const { container } = render(
+      <Modal open onClose={vi.fn()} aria-labelledby="title">
+        <h2 id="title">Title</h2>
+      </Modal>,
+    );
+    const dialog = getDialog();
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.contains(dialog)).toBe(false);
+  });
+
+  it('adds a custom className to the base classes', () => {
+    // Test: Caller classes.
+    // Situation: The modal is given a custom `className`.
+    // Expectation: The dialog keeps its base surface and card classes and
+    //   also carries the custom one.
+    render(
+      <Modal
+        open
+        onClose={vi.fn()}
+        aria-labelledby="title"
+        className="custom-class"
+      >
+        <h2 id="title">Title</h2>
+      </Modal>,
+    );
+    const { classList } = getDialog();
+    expect(classList.contains('custom-class')).toBe(true);
+    expect(classList.contains('dialog-surface')).toBe(true);
+    expect(classList.contains('text-on-surface')).toBe(true);
+    expect(classList.contains('rounded-dialog')).toBe(true);
   });
 });

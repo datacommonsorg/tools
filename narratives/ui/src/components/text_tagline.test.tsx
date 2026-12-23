@@ -18,7 +18,13 @@
  * @fileoverview Tests for TaglineText.
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TaglineText } from '@/src/components/text_tagline';
 import type { TaglineLink } from '@/src/config/instance_config';
@@ -72,6 +78,20 @@ describe('TaglineText', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
     expect(dialog.open).toBe(false);
+  });
+
+  it('reopens after a native close', () => {
+    // Test: Controlled open state after the browser closes the dialog.
+    // Situation: The dialog is opened, closed natively (as on Escape or a
+    //   backdrop click), then the phrase is clicked again.
+    // Expectation: The native close resets the open state, so the second
+    //   click opens the dialog again.
+    const dialog = renderOpenDialog(LINK);
+    act(() => dialog.close());
+    expect(dialog.open).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: LINK.text }));
+    expect(dialog.open).toBe(true);
   });
 
   it('shows only "Got it" when no sources link is configured', () => {

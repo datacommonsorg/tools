@@ -61,7 +61,6 @@ export function TaglineText({ tagline, link }: TaglineTextProps) {
         open={isOpen}
         onClose={() => setIsOpen(false)}
         aria-labelledby={titleId}
-        className="dialog-surface"
       >
         <div className="flex flex-col gap-6 px-11 pt-14">
           {link.sections.map((section, index) => (

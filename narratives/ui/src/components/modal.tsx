@@ -22,14 +22,17 @@
 import { type ReactNode, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
+/** Card widths a modal can use. */
+type ModalWidth = 'md' | 'lg';
+
 /**
- * Card max-width utilities a modal can use, written out in full so Tailwind's
+ * Max-width utility for each card width, written out in full so Tailwind's
  * scanner emits them.
  */
-type ModalWidth = 'max-w-198' | 'max-w-160';
-
-/** Default card width: the widest of the app's modals. */
-const DEFAULT_MODAL_WIDTH: ModalWidth = 'max-w-198';
+const MODAL_WIDTH_CLASSES: Record<ModalWidth, string> = {
+  md: 'max-w-160',
+  lg: 'max-w-198',
+};
 
 /**
  * Card styling shared by every modal, including ones that cannot use
@@ -58,11 +61,12 @@ interface ModalProps {
    */
   onClose: () => void;
   'aria-labelledby': string;
-  /** Max-width utility that replaces {@link DEFAULT_MODAL_WIDTH}. */
+  /** Card width; `lg` (the default) is the widest of the app's modals. */
   width?: ModalWidth;
   /**
-   * Surface and container classes for the card. Set the width with `width`;
-   * padding and layout belong on the children, inside the scroll area.
+   * Extra container classes for the card, added after the base surface and
+   * card classes. Set the width with `width`; padding and layout belong on
+   * the children, inside the scroll area.
    */
   className?: string;
   children: ReactNode;
@@ -72,28 +76,32 @@ interface ModalProps {
  * A modal native `<dialog>`, opened with `showModal()` while `open` is true.
  * The browser supplies the top layer, the focus trap, Escape, `inert` on the
  * rest of the page, and focus return to the opener; `closedBy` sets which of
- * Escape and a backdrop click close it. On open, focus goes to the dialog
- * itself, so reading starts at its top rather than at its first link or
- * button. It is portaled to `document.body` because a `<dialog>` cannot sit
- * inside phrasing content such as a `<p>`.
+ * Escape and a backdrop click close it. On open, focus goes to the scroll
+ * area that wraps the content, so reading starts at its top rather than at
+ * its first link or button, and the arrow, Page Down, and Space keys scroll
+ * it straight away. It is portaled to `document.body` because a `<dialog>`
+ * cannot sit inside phrasing content such as a `<p>`. The `<dialog>` and its
+ * children stay mounted while `open` is false, so the CSS exit transition
+ * can run.
  */
 export function Modal({
   open,
   closedBy = 'any',
   onClose,
   'aria-labelledby': labelledBy,
-  width = DEFAULT_MODAL_WIDTH,
+  width = 'lg',
   className = '',
   children,
 }: Readonly<ModalProps>) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog === null) return;
     if (open && !dialog.open) {
       dialog.showModal();
-      dialog.focus();
+      contentRef.current?.focus();
     } else if (!open && dialog.open) {
       dialog.close();
     }
@@ -103,22 +111,31 @@ export function Modal({
     <dialog
       ref={dialogRef}
       aria-labelledby={labelledBy}
-      // Focusable by script only, as the initial focus target.
-      tabIndex={-1}
       closedby={closedBy}
-      // `close()` in the effect above also fires `close`; `open` is already
-      // false then, so only user-initiated closes reach `onClose`.
-      onClose={() => {
-        if (open) onClose();
+      onClose={(event) => {
+        // `close()` in the effect above also fires `close`. Checking `open`
+        // and `!event.currentTarget.open` ensures only native dialog closes
+        // (Escape or a backdrop click) reach `onClose`, including a stale
+        // `close` that fires after `open` has gone false and back to true.
+        if (open && !event.currentTarget.open) onClose();
       }}
       // On narrow screens, the dialog is 2rem narrower than the viewport,
       // which leaves 16px of space on each side. Content taller than the
       // dialog's default `max-height` scrolls in the inner wrapper: a
       // scrollbar on the dialog itself would paint over its rounded corners.
-      // `outline-none`: the dialog is a container, not a control.
-      className={`m-auto w-[calc(100%-2rem)] ${width} ${MODAL_CARD_CLASSES} open:flex flex-col overflow-clip outline-none dialog-motion backdrop:bg-scrim/30 ${className}`}
+      // `dialog-surface text-on-surface`: the user-agent stylesheet gives a
+      // `<dialog>` its own background and text colors.
+      className={`m-auto w-[calc(100%-2rem)] ${MODAL_WIDTH_CLASSES[width]} ${MODAL_CARD_CLASSES} dialog-surface text-on-surface open:flex flex-col overflow-clip dialog-motion backdrop:bg-scrim/30 ${className}`}
     >
-      <div className="min-h-0 overflow-y-auto">{children}</div>
+      {/* Focusable by script only, as the initial focus target.
+          `outline-none`: the scroll area is a container, not a control. */}
+      <div
+        ref={contentRef}
+        tabIndex={-1}
+        className="min-h-0 overflow-y-auto outline-none"
+      >
+        {children}
+      </div>
     </dialog>,
     document.body,
   );
