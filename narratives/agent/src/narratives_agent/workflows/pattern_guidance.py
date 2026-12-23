@@ -222,7 +222,12 @@ _DIRECTIVES: Mapping[QueryPattern, Directive] = {
             "and `summarize_distribution` on both indicator tables; each "
             "table is aligned on its own reference date. Specify "
             "`analyze_timeseries` on both instead when comparing two "
-            "trajectories of one place."
+            "trajectories of one place. When only one of the two indicators "
+            "has observations after fallbacks, fetch that indicator, specify "
+            "`rank_cohort` and `summarize_distribution` (or "
+            "`analyze_timeseries` for up to ten named places) on it, and "
+            "record the unavailable indicator in `missing` instead of "
+            "calling `report_unavailable`."
         ),
         synthesis=(
             'Write the answer as "Relationships between two measures" '
