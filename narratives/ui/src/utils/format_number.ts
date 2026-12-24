@@ -57,13 +57,16 @@ export interface ColumnNumericPrecision {
 
 /**
  * One number as it appears in prose. Currency symbols and `%` sit outside the
- * match so they stay put as literal text.
+ * match so they stay put as literal text. Python JSON writes non-zero
+ * magnitudes below `0.0001` with a negative exponent of `e-05` or smaller
+ * (such as `7.2e-05`), so those exponents stay attached to the token.
  */
-const NUMBER_TOKEN = /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g;
+const NUMBER_TOKEN =
+  /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e-(?:0[5-9]|[1-9]\d+))?/g;
 
 /** A table cell holding one number and nothing else but a unit marker. */
 const NUMERIC_CELL =
-  /^[-+]?[$£€¥₹]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*%?$/;
+  /^[-+]?[$£€¥₹]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e-(?:0[5-9]|[1-9]\d+))?)\s*%?$/;
 
 /** Placeholders that neither prove nor disprove that a column is numeric. */
 const NEUTRAL_CELL = /^(?:|-|–|—|n\/a|na|null|nan)$/i;
@@ -92,10 +95,18 @@ function trimZeros(value: string): string {
   return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
 }
 
-/** Counts digits after the decimal point in a fixed-point decimal string. */
+/**
+ * Counts digits after the decimal point in a decimal string. A negative
+ * exponent, as in `7.2e-05`, moves the point left by that many places.
+ */
 function countDecimalDigits(decimalText: string): number {
-  const point = decimalText.indexOf('.');
-  return point === -1 ? 0 : decimalText.length - point - 1;
+  const exponentStart = decimalText.indexOf('e-');
+  const mantissa =
+    exponentStart === -1 ? decimalText : decimalText.slice(0, exponentStart);
+  const shift =
+    exponentStart === -1 ? 0 : Number(decimalText.slice(exponentStart + 2));
+  const point = mantissa.indexOf('.');
+  return (point === -1 ? 0 : mantissa.length - point - 1) + shift;
 }
 
 /** Scales a magnitude >= COMPACT_FROM to its unit and trims trailing zeros. */
@@ -136,7 +147,7 @@ function formatTokenForDisplay(
     return null;
   }
 
-  const full = raw.includes(',') ? raw : group(raw);
+  const full = raw.includes(',') || raw.includes('e') ? raw : group(raw);
   const magnitude = Math.abs(value);
 
   if (magnitude >= COMPACT_FROM) {

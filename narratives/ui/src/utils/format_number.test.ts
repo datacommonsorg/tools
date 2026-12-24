@@ -101,6 +101,22 @@ describe('formatNumericToken', () => {
     expect(shown('-0.004')).toBe('> -0.01');
   });
 
+  it('reads a value written with a negative exponent', () => {
+    // Test: Zero suppression of a value in exponent notation.
+    // Situation: Values below 0.0001 as JSON writes them, with and without
+    //   decimals in the mantissa, positive and negative.
+    // Expectation: The threshold form, with the token as written kept as
+    //   the full value.
+    expect(formatNumericToken('7.24600289573e-05')).toEqual({
+      display: '< 0.01',
+      full: '7.24600289573e-05',
+    });
+    expect(shown('5e-05')).toBe('< 0.01');
+    expect(shown('-3.1e-07')).toBe('> -0.01');
+    expect(shown('1e-10')).toBe('< 0.01');
+    expect(shown('1e-100')).toBe('< 0.01');
+  });
+
   it('keeps an exact zero exact', () => {
     // Test: A genuine zero.
     // Situation: The token is 0 or 0.00.
@@ -227,6 +243,18 @@ describe('computeColumnNumericPrecision', () => {
     });
   });
 
+  it('counts the decimals of a cell written with a negative exponent', () => {
+    // Test: Column precision when a cell uses JSON negative-exponent notation.
+    // Situation: Positive and negative sub-1e-4 values beside an integer cell.
+    // Expectation: Caps uncompacted column precision at 2 so whole numbers pad.
+    for (const token of ['5e-05', '7.2e-05', '-3.1e-07', '1e-100']) {
+      expect(computeColumnNumericPrecision([token, '1'])).toEqual({
+        decimals: 2,
+        compactedDecimals: 0,
+      });
+    }
+  });
+
   it('ignores non-numeric range strings passed directly', () => {
     // Test: Defensive cell classification for direct callers.
     // Situation: A caller passes a hyphenated range containing decimals
@@ -272,6 +300,58 @@ describe('splitFormattedNumbers', () => {
     ]);
     expect(splitFormattedNumbers('v1.23456 released')).toEqual([
       'v1.23456 released',
+    ]);
+  });
+
+  it('shortens a value written with a negative exponent', () => {
+    // Test: Positive and negative JSON scientific-notation tokens in prose.
+    // Situation: An R-squared and a tiny negative Pearson r below 0.0001.
+    // Expectation: Each full token renders with its threshold display and raw
+    //   tooltip while surrounding punctuation stays untouched.
+    expect(splitFormattedNumbers('(R-squared: 7.24600289573e-05).')).toEqual([
+      '(R-squared: ',
+      { display: '< 0.01', full: '7.24600289573e-05' },
+      ').',
+    ]);
+    expect(splitFormattedNumbers("(Pearson's r: -3.1e-07).")).toEqual([
+      "(Pearson's r: ",
+      { display: '> -0.01', full: '-3.1e-07' },
+      ').',
+    ]);
+    // Scientific-notation tokens without a decimal point stay ungrouped in the
+    // tooltip value even with 4+ digits in the mantissa or exponent.
+    expect(splitFormattedNumbers('a: 1000e-06, b: 1e-1000.')).toEqual([
+      'a: ',
+      { display: '< 0.01', full: '1000e-06' },
+      ', b: ',
+      { display: '0.00', full: '1e-1000' },
+      '.',
+    ]);
+  });
+
+  it('reads only the negative exponents that JSON writes', () => {
+    // Test: Rejection of non-JSON exponent forms and prose codes.
+    // Situation: Words after "e-", exponents above -5, uppercase "E", and
+    //   positive exponents (`1e+05`, `1.2345e+05`), alongside valid JSON
+    //   negative exponents.
+    // Expectation: Non-JSON forms stay untouched; valid negative exponents
+    //   from e-05 down parse as single tokens.
+    for (const unchanged of [
+      '2e-commerce sites',
+      'Grade 4e-2',
+      'Section 2e-04',
+      'Section 2E-05',
+      'Scale 1e+05',
+      'Value 1.2345e+05',
+    ]) {
+      expect(splitFormattedNumbers(unchanged)).toEqual([unchanged]);
+    }
+    expect(splitFormattedNumbers('a: 1e-10, b: 1e-100.')).toEqual([
+      'a: ',
+      { display: '< 0.01', full: '1e-10' },
+      ', b: ',
+      { display: '< 0.01', full: '1e-100' },
+      '.',
     ]);
   });
 
@@ -379,15 +459,25 @@ describe('isNumericText', () => {
     expect(isNumericText('-3')).toBe(true);
     expect(isNumericText('12.5%')).toBe(true);
     expect(isNumericText('$900')).toBe(true);
+    expect(isNumericText('7.2e-05')).toBe(true);
+    expect(isNumericText('-3.1e-07')).toBe(true);
+    expect(isNumericText('1e-10')).toBe(true);
+    expect(isNumericText('1e-100')).toBe(true);
   });
 
   it('rejects a cell that says anything else', () => {
     // Test: Column classification, negative cases.
-    // Situation: A place name, a value with a trailing unit word, and a range.
+    // Situation: A place name, a value with a trailing unit word, a range, and
+    //   non-JSON exponent forms (including positive exponents).
     // Expectation: None reads as a single value.
     expect(isNumericText('Japan')).toBe(false);
     expect(isNumericText('84.04 years')).toBe(false);
     expect(isNumericText('2020-2023')).toBe(false);
+    expect(isNumericText('4e-2')).toBe(false);
+    expect(isNumericText('2e-04')).toBe(false);
+    expect(isNumericText('2E-05')).toBe(false);
+    expect(isNumericText('1e+05')).toBe(false);
+    expect(isNumericText('1e5')).toBe(false);
   });
 });
 

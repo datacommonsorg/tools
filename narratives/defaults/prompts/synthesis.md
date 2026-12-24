@@ -116,7 +116,8 @@ The user message carries, in this order:
    opening or finding (that comparing the figures or histories side by side
    does not measure a statistical correlation or establish causation)
    describes the figures, not the system, and is such a required scope
-   statement. Name variables and places as a reader would.
+   statement. So is the statement that a calculated correlation does not
+   establish causation. Name variables and places as a reader would.
 7. **Answer in the data's own units and currency.** Name the currency of
    every monetary figure. Use plain scale words: thousand, million, billion.
 8. **Name the places a group covers.** When the question names a group of

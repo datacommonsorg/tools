@@ -266,6 +266,12 @@ Otherwise, the request runs through the agent loop in five steps:
    place's series to one figure over a window the places share and produces
    a window cohort (reference date `start..end`) that a later `rank_cohort`,
    `summarize_distribution`, or `relate_cohorts` step reads.
+   `relate_cohorts` also computes the Pearson correlation coefficient
+   (`pearson_r`) and its square (`r_squared`) across every place its two
+   cohorts share, not only the places of its two groups. Both are `null`
+   when fewer than ten places are shared. Both are also `null`, with a
+   caveat, when either variable has the same value in every shared place
+   or when the computation exceeds the floating-point range.
    If the loop ends without an accepted digest or an `UnavailableReport`, a
    default specification is built from the cached tables and the query's
    pattern. If the MCP server cannot be reached, the turn stops and returns an
@@ -290,7 +296,16 @@ Otherwise, the request runs through the agent loop in five steps:
    variable's source. The synthesis contract shows markers only on figures taken
    straight from a source; calculated figures, including cross-variable ones,
    carry none, and the rules that would cite them with the combined sources
-   are kept disabled in an HTML comment in `contracts/synthesis.md`. The model
+   are kept disabled in an HTML comment in `contracts/synthesis.md`. When a
+   relation result holds a correlation, the answer gives the direction
+   in plain words through the two measures, names the strength of the
+   correlation from the size of `pearson_r` (virtually none below 0.1,
+   weak below 0.4, moderate below 0.7, and strong from 0.7), gives
+   `pearson_r` and `r_squared` in parentheses as the digest gives them,
+   and states that the correlation does not establish causation. Without
+   one, the answer says that it compares the
+   places or histories side by side and reports no correlation figure.
+   The model
    writes markdown and places each chart where it belongs as a fenced block
    tagged `chart` holding one specification: the chart kind (`line`, `bar`,
    `map`, `ranking`, `scatter`, or `highlight`), the table ids it draws from, a

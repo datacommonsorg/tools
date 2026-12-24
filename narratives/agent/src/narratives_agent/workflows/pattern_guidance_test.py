@@ -196,6 +196,27 @@ def test_directives_carry_no_capability_notes(
         assert phrase not in directive
 
 
+@pytest.mark.parametrize("shape", ["comparison", "single_place"])
+def test_correlation_directives_without_a_cohort_carry_no_capability_notes(
+    shape: str,
+) -> None:
+    # Test: The absence of implementation notes in the two directives that
+    #   replace the `correlation` synthesis directive.
+    # Situation: A `correlation` classification about named places and
+    #   about one place, in the synthesis phase, when no fetched table
+    #   covers a cohort.
+    # Expectation: Neither directive carries a phrase of the capability
+    #   notes that the model repeats to the reader.
+    directive = pattern_guidance.build_pattern_directive(
+        _make_classification("correlation", shape),
+        "synthesis",
+        has_cohort_table=False,
+    ).lower()
+
+    for phrase in _CAPABILITY_NOTE_PHRASES:
+        assert phrase not in directive
+
+
 def _collect_declared_scripts() -> set[str]:
     """Returns the script names the `submit_specification` schema accepts."""
     (submit,) = [
@@ -255,12 +276,19 @@ def _collect_declared_vocabulary() -> set[str]:
 
 
 def _collect_directive_texts(phase: DirectivePhase) -> list[str]:
-    """Returns every directive text of a phase, the comparison one included."""
+    """Returns every directive text of a phase.
+
+    The comparison directive and the two synthesis directives that replace
+    the `correlation` one without a cohort are included.
+    """
     texts = [
         directive.get_phase_text(phase)
         for directive in pattern_guidance._DIRECTIVES.values()
     ]
     texts.append(pattern_guidance._COMPARISON_DIRECTIVE.get_phase_text(phase))
+    if phase == "synthesis":
+        texts.append(pattern_guidance._NAMED_PLACE_CORRELATION_SYNTHESIS)
+        texts.append(pattern_guidance._SINGLE_PLACE_CORRELATION_SYNTHESIS)
     return texts
 
 
@@ -597,6 +625,67 @@ def test_a_correlation_over_a_cohort_keeps_its_scatter_directive() -> None:
 
     assert directive == pattern_guidance._DIRECTIVES["correlation"].synthesis
     assert "`scatter`" in directive
+
+
+@pytest.mark.parametrize(
+    ("shape", "has_cohort_table"),
+    [
+        ("child_places", True),
+        ("child_places", False),
+        ("comparison", False),
+    ],
+    ids=["cohort", "named_places", "named_comparison"],
+)
+def test_multi_place_correlation_directives_cover_calculated_and_absent_r(
+    shape: str, has_cohort_table: bool
+) -> None:
+    # Test: Calculated, absent, and constant correlation guidance for cohorts
+    #   and named places.
+    # Situation: `correlation` synthesis directives with and without a cohort.
+    # Expectation: Both direct reporting a calculated Pearson coefficient and
+    #   its square with non-causation, keep the side-by-side fallback gated on
+    #   having no coefficient, and state constant-measure caveats plainly (only
+    #   the cohort directive drops group comparison and tables). Named-place
+    #   directives preserve the bottom-place fallback without repeating
+    #   direction.
+    directive = pattern_guidance.build_pattern_directive(
+        _make_classification("correlation", shape),
+        "synthesis",
+        has_cohort_table=has_cohort_table,
+    )
+    with_r, found, without_r = directive.partition(
+        "When the digest gives none, "
+    )
+
+    assert found
+    assert "Pearson correlation coefficient and its square" in with_r
+    assert "unless there is virtually no correlation" in with_r
+    assert "does not establish causation" in with_r
+    assert "Without a calculated correlation, claim no strength" in without_r
+    assert "same value in every place" in without_r
+    drops_groups = "give no group comparison and no group tables" in without_r
+    assert drops_groups is has_cohort_table
+    if not has_cohort_table:
+        assert (
+            "or the place at the bottom when nothing breaks the pattern, "
+            "without stating the direction again."
+        ) in with_r
+
+
+def test_a_single_place_correlation_reports_no_coefficient() -> None:
+    # Test: Correlation wording for two histories of a single place.
+    # Situation: `correlation` synthesis directive for `single_place` without a
+    #   cohort table.
+    # Expectation: Never asks for a Pearson coefficient and forbids claiming
+    #   strength or direction of association.
+    directive = pattern_guidance.build_pattern_directive(
+        _make_classification("correlation", "single_place"),
+        "synthesis",
+        has_cohort_table=False,
+    )
+
+    assert "Pearson" not in directive
+    assert "Claim no strength or direction of association" in directive
 
 
 @pytest.mark.parametrize("phase", _PHASES)
