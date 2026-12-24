@@ -31,6 +31,10 @@ import { CardHeader } from '@/src/components/card_header';
 import { ResponseCard } from '@/src/components/card_response';
 import { CitationNumberingProvider } from '@/src/components/chip_citation';
 import {
+  AnswerFeedback,
+  type AnswerVote,
+} from '@/src/components/feedback_answer';
+import {
   isSectionHeading,
   SectionHeading,
 } from '@/src/components/heading_section';
@@ -96,6 +100,12 @@ interface AnswerPanelProps {
   onSettled?: () => void;
   /** The follow-up prompt, which takes focus when the export toast closes. */
   promptTextareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /**
+   * Sends the reader's vote on this answer to the feedback endpoint, or `null`
+   * when they clear it. Left undefined, the panel renders no vote, so no vote
+   * is confirmed without an endpoint to store it.
+   */
+  onSubmitFeedback?: (vote: AnswerVote | null) => Promise<void>;
 }
 
 /**
@@ -150,6 +160,7 @@ export function AnswerPanel({
   turnIndex,
   onSettled,
   promptTextareaRef,
+  onSubmitFeedback,
 }: AnswerPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   // A panel that mounts mid-stream, or whose caller waits on `onSettled`, is
@@ -407,6 +418,13 @@ export function AnswerPanel({
           />
         )}
       </div>
+
+      {/* Outside the card, so the PDF export, which clones the card, leaves the
+        vote out. See docs/architecture.md, "Answer feedback". */}
+      {turn.status === 'done' && isRevealed && onSubmitFeedback && (
+        <AnswerFeedback onSubmit={onSubmitFeedback} />
+      )}
+
       {/* The agent generates the follow-up questions with each answer. They are
         hidden when the agent returns none, since there is no static fallback,
         and they wait until the text has finished revealing, as the body's

@@ -210,3 +210,21 @@ export const formatHttpError = (status: number, statusText: string): string => {
   const statusLine = `HTTP ${status} ${statusText}`.trim();
   return `Data Commons ran into an error. ${statusLine}.`;
 };
+
+/** Question beside the vote buttons under a finished answer. */
+export const FEEDBACK_PROMPT = 'Was this data response useful?';
+
+/** Accessible name and tooltip of the vote that marks the answer useful. */
+export const FEEDBACK_UP_LABEL = 'Useful';
+
+/** Accessible name and tooltip of the vote that marks the answer not useful. */
+export const FEEDBACK_DOWN_LABEL = 'Not useful';
+
+/** Toast shown once an answer vote has been submitted. */
+export const FEEDBACK_SUBMITTED_MESSAGE = 'Thanks for your feedback';
+
+/** Toast shown when an answer vote could not be submitted. */
+export const FEEDBACK_FAILED_MESSAGE = 'Feedback could not be sent';
+
+/** Toast shown once a cleared answer vote has been submitted. */
+export const FEEDBACK_CLEARED_MESSAGE = 'Feedback removed';
