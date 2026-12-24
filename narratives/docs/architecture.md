@@ -14,6 +14,7 @@ configuration work under the hood.
 - [MCP tool discovery & session recovery](#mcp-tool-discovery--session-recovery)
 - [Chat pipeline & SSE streaming](#chat-pipeline--sse-streaming)
 - [Stateless multi-turn conversations](#stateless-multi-turn-conversations)
+- [Answer feedback](#answer-feedback)
 - [Configuration, secrets & UI theming](#configuration-secrets--ui-theming)
 
 ## System overview
@@ -544,6 +545,46 @@ the **6 most recent turns** in full:
 - **Oversized answers:** If an answer is too large to sign (over 32,000
   characters), the server omits `hmac` on that turn and the browser leaves it
   out of future follow-up requests.
+
+## Answer feedback
+
+A finished answer can show a row that asks whether it was useful, with an up
+and a down vote (`ui/src/components/feedback_answer.tsx`). The agent has no
+feedback endpoint yet, so the row is not rendered: it appears only when the
+caller of `AnswerPanel` passes `onSubmitFeedback`, and `DataAgent` does not.
+
+### Client contract
+
+`onSubmitFeedback(vote)` receives `'up'`, `'down'`, or `null`. `null` means the
+reader clicked the selected vote again to clear it. The promise it returns
+drives the UI:
+
+- **Resolves:** the selection stays and a toast reads "Thanks for your
+  feedback", or "Feedback removed" for `null`.
+- **Rejects:** the selection reverts to the previous vote and a toast reads
+  "Feedback could not be sent".
+- **Pending:** further clicks are ignored. The buttons use `aria-disabled`, so
+  keyboard focus stays on the button that was pressed.
+
+The row renders only for an answer whose status is `done` and whose text has
+finished revealing. It sits outside the answer card, so the PDF export leaves
+it out. The vote is held in component state: it is not restored after a
+reload.
+
+### Endpoint requirements
+
+An endpoint that backs `onSubmitFeedback` must:
+
+- **Identify the answer.** A signed turn carries `conversation_id` and
+  `turn_index` (see [Conversation ID](#conversation-id)). A turn that was not
+  signed has neither, so the endpoint needs another identifier for it or the
+  UI must hide the vote on it.
+- **Store the latest vote.** A reader can vote, switch, and clear, so each
+  request replaces the stored vote for that answer, and `null` removes it.
+- **Signal failure with a non-2xx status.** The handler turns that into a
+  rejected promise, which reverts the vote in the UI.
+- **Store no user identifier.** `conversation_id` is not derived from any
+  user, browser, or network identifier; feedback records keep that property.
 
 ## Configuration, secrets & UI theming
 

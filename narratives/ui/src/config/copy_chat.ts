@@ -214,10 +214,10 @@ export const formatHttpError = (status: number, statusText: string): string => {
 /** Question beside the vote buttons under a finished answer. */
 export const FEEDBACK_PROMPT = 'Was this data response useful?';
 
-/** Accessible name of the vote button that marks the answer useful. */
+/** Accessible name and tooltip of the vote that marks the answer useful. */
 export const FEEDBACK_UP_LABEL = 'Useful';
 
-/** Accessible name of the vote button that marks the answer not useful. */
+/** Accessible name and tooltip of the vote that marks the answer not useful. */
 export const FEEDBACK_DOWN_LABEL = 'Not useful';
 
 /** Toast shown once an answer vote has been submitted. */

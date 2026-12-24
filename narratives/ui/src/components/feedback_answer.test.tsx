@@ -30,6 +30,8 @@ import { AnswerFeedback } from '@/src/components/feedback_answer';
 
 afterEach(cleanup);
 
+const submitOk = (): Promise<void> => Promise.resolve();
+
 const isPressed = (name: string): string | null =>
   screen.getByRole('button', { name }).getAttribute('aria-pressed');
 
@@ -38,7 +40,7 @@ describe('AnswerFeedback', () => {
     // Test: Initial state.
     // Situation: The feedback row renders for a new answer.
     // Expectation: Both vote buttons are unpressed.
-    render(<AnswerFeedback />);
+    render(<AnswerFeedback onSubmit={submitOk} />);
     expect(isPressed('Useful')).toBe('false');
     expect(isPressed('Not useful')).toBe('false');
   });
@@ -47,7 +49,7 @@ describe('AnswerFeedback', () => {
     // Test: Switching votes.
     // Situation: The reader votes up, then votes down.
     // Expectation: Only the down vote is pressed.
-    render(<AnswerFeedback />);
+    render(<AnswerFeedback onSubmit={submitOk} />);
     fireEvent.click(screen.getByRole('button', { name: 'Useful' }));
     await screen.findByRole('status');
     fireEvent.click(screen.getByRole('button', { name: 'Not useful' }));
@@ -64,7 +66,9 @@ describe('AnswerFeedback', () => {
     render(<AnswerFeedback onSubmit={onSubmit} />);
     const upVote = screen.getByRole('button', { name: 'Useful' });
     fireEvent.click(upVote);
-    await waitFor(() => expect(upVote).toHaveProperty('disabled', false));
+    await waitFor(() =>
+      expect(upVote.getAttribute('aria-disabled')).toBe('false'),
+    );
     fireEvent.click(upVote);
     expect(
       await screen.findByText('Feedback removed', { exact: false }),
@@ -84,7 +88,9 @@ describe('AnswerFeedback', () => {
     render(<AnswerFeedback onSubmit={onSubmit} />);
     const upVote = screen.getByRole('button', { name: 'Useful' });
     fireEvent.click(upVote);
-    await waitFor(() => expect(upVote).toHaveProperty('disabled', false));
+    await waitFor(() =>
+      expect(upVote.getAttribute('aria-disabled')).toBe('false'),
+    );
     fireEvent.click(upVote);
     expect(
       await screen.findByText('Feedback could not be sent', { exact: false }),
@@ -119,5 +125,21 @@ describe('AnswerFeedback', () => {
       expect.stringContaining('Feedback could not be sent'),
     );
     expect(isPressed('Useful')).toBe('false');
+  });
+
+  it('ignores clicks while a submission is pending', () => {
+    // Test: Double submission.
+    // Situation: The endpoint has not answered the first vote when the reader
+    //   clicks the other vote.
+    // Expectation: Only the first vote is submitted, and the clicked button
+    //   keeps keyboard focus.
+    const onSubmit = vi.fn(() => new Promise<void>(() => undefined));
+    render(<AnswerFeedback onSubmit={onSubmit} />);
+    const upVote = screen.getByRole('button', { name: 'Useful' });
+    upVote.focus();
+    fireEvent.click(upVote);
+    fireEvent.click(screen.getByRole('button', { name: 'Not useful' }));
+    expect(onSubmit.mock.calls).toEqual([['up']]);
+    expect(document.activeElement).toBe(upVote);
   });
 });

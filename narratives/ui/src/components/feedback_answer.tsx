@@ -43,10 +43,9 @@ interface AnswerFeedbackProps {
    * Sends a vote to the feedback endpoint, or `null` when the reader clears
    * theirs. Resolves once it is stored and rejects when it could not be sent;
    * the component reports either outcome in a toast and reverts the selection
-   * on failure. Left undefined, submissions resolve at once, until an endpoint
-   * exists to send them to.
+   * on failure.
    */
-  onSubmit?: (vote: AnswerVote | null) => Promise<void>;
+  onSubmit: (vote: AnswerVote | null) => Promise<void>;
 }
 
 interface VoteOption {
@@ -69,26 +68,22 @@ const VOTE_OPTIONS: readonly VoteOption[] = [
 // A 32px circle; the `after:` overlay pads the hit area to 44px, the minimum
 // touch target, without growing the visible button.
 const VOTE_BUTTON_CLASSES =
-  "relative w-8 h-8 flex items-center justify-center rounded-full transition-colors disabled:opacity-60 after:absolute after:-inset-1.5 after:content-['']";
+  "relative w-8 h-8 flex items-center justify-center rounded-full transition-colors aria-disabled:opacity-60 after:absolute after:-inset-1.5 after:content-['']";
 const VOTE_SELECTED_CLASSES = 'bg-button-hover text-on-surface';
 const VOTE_IDLE_CLASSES = 'hover:bg-button-hover text-on-surface-variant';
-
-// ponytail: stands in until a feedback endpoint exists; pass `onSubmit` then.
-const submitWithoutEndpoint = (): Promise<void> => Promise.resolve();
 
 /**
  * Asks whether the answer was useful, with an up and a down vote. Casting a
  * vote, or clearing it by clicking the selected vote again, submits it through
  * `onSubmit` and reports the result in a toast.
  */
-export function AnswerFeedback({
-  onSubmit = submitWithoutEndpoint,
-}: AnswerFeedbackProps) {
+export function AnswerFeedback({ onSubmit }: AnswerFeedbackProps) {
   const [selectedVote, setSelectedVote] = useState<AnswerVote | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toast, setToast] = useState<FeedbackToast | null>(null);
 
   const submitVote = async (vote: AnswerVote | null) => {
+    if (isSubmitting) return;
     const previousVote = selectedVote;
     setSelectedVote(vote);
     setIsSubmitting(true);
@@ -118,7 +113,9 @@ export function AnswerFeedback({
               type="button"
               aria-label={label}
               aria-pressed={isSelected}
-              disabled={isSubmitting}
+              // aria-disabled, not disabled: disabling the focused button
+              // would drop keyboard focus to <body> mid-submission.
+              aria-disabled={isSubmitting}
               onClick={() => submitVote(isSelected ? null : vote)}
               className={`${VOTE_BUTTON_CLASSES} ${
                 isSelected ? VOTE_SELECTED_CLASSES : VOTE_IDLE_CLASSES

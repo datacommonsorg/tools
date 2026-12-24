@@ -30,7 +30,10 @@ import { ExportPdfButton } from '@/src/components/button_export_pdf';
 import { CardHeader } from '@/src/components/card_header';
 import { ResponseCard } from '@/src/components/card_response';
 import { CitationNumberingProvider } from '@/src/components/chip_citation';
-import { AnswerFeedback } from '@/src/components/feedback_answer';
+import {
+  AnswerFeedback,
+  type AnswerVote,
+} from '@/src/components/feedback_answer';
 import {
   isSectionHeading,
   SectionHeading,
@@ -97,6 +100,12 @@ interface AnswerPanelProps {
   onSettled?: () => void;
   /** The follow-up prompt, which takes focus when the export toast closes. */
   promptTextareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /**
+   * Sends the reader's vote on this answer to the feedback endpoint, or `null`
+   * when they clear it. Left undefined, the panel renders no vote, so no vote
+   * is confirmed without an endpoint to store it.
+   */
+  onSubmitFeedback?: (vote: AnswerVote | null) => Promise<void>;
 }
 
 /**
@@ -151,6 +160,7 @@ export function AnswerPanel({
   turnIndex,
   onSettled,
   promptTextareaRef,
+  onSubmitFeedback,
 }: AnswerPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   // A panel that mounts mid-stream, or whose caller waits on `onSettled`, is
@@ -409,12 +419,11 @@ export function AnswerPanel({
         )}
       </div>
 
-      {/* Asks whether the answer was useful, with an up and a down vote, and
-        reports each submission in its own toast. It sits outside the card, as
-        the follow-ups do, so the PDF export, which clones the card, leaves it
-        out. No `onSubmit` is passed yet: until a feedback endpoint exists,
-        every vote resolves at once. */}
-      <AnswerFeedback />
+      {/* Outside the card, so the PDF export, which clones the card, leaves the
+        vote out. See docs/architecture.md, "Answer feedback". */}
+      {turn.status === 'done' && isRevealed && onSubmitFeedback && (
+        <AnswerFeedback onSubmit={onSubmitFeedback} />
+      )}
 
       {/* The agent generates the follow-up questions with each answer. They are
         hidden when the agent returns none, since there is no static fallback,
