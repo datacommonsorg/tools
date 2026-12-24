@@ -151,6 +151,12 @@ export const NO_MATCHING_DATA_HEADER = 'No exact data match found';
 export const SUGGEST_DATASET_PROMPT =
   'Know of a public dataset to add to the Data Commons Knowledge Graph?';
 
+/** Toast shown once an answer's PDF has downloaded. */
+export const EXPORT_PDF_SUCCESS_MESSAGE = 'PDF downloaded';
+
+/** Toast shown when an answer's PDF could not be made. */
+export const EXPORT_PDF_FAILURE_MESSAGE = 'Couldn’t export the PDF. Try again.';
+
 /** Label of the link to the dataset intake form. */
 export const SUGGEST_DATASET_LINK_LABEL = 'Suggest a dataset';
 
