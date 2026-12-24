@@ -30,6 +30,7 @@ import { ExportPdfButton } from '@/src/components/button_export_pdf';
 import { CardHeader } from '@/src/components/card_header';
 import { ResponseCard } from '@/src/components/card_response';
 import { CitationNumberingProvider } from '@/src/components/chip_citation';
+import { AnswerFeedback } from '@/src/components/feedback_answer';
 import {
   isSectionHeading,
   SectionHeading,
@@ -407,6 +408,14 @@ export function AnswerPanel({
           />
         )}
       </div>
+
+      {/* Asks whether the answer was useful, with an up and a down vote, and
+        reports each submission in its own toast. It sits outside the card, as
+        the follow-ups do, so the PDF export, which clones the card, leaves it
+        out. No `onSubmit` is passed yet: until a feedback endpoint exists,
+        every vote resolves at once. */}
+      <AnswerFeedback />
+
       {/* The agent generates the follow-up questions with each answer. They are
         hidden when the agent returns none, since there is no static fallback,
         and they wait until the text has finished revealing, as the body's
