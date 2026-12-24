@@ -16,8 +16,9 @@
 `pair_cohorts` resolves each variable to a cohort on its own reference date
 and joins the two cohorts on place, producing the `PairedCohort` that every
 reduction relating two variables starts from. `relate_cohorts` ranks the
-shared places by one variable and summarizes the other over the places with
-the highest and the lowest values.
+shared places by one variable, summarizes the other over the places with
+the highest and the lowest values, and computes the Pearson correlation of
+the two variables across every shared place.
 """
 
 import math
@@ -86,6 +87,13 @@ _MIN_GROUP_SIZE = 1
 _GROUP_COUNT = 2
 # Two disjoint groups require at least this many shared places.
 MIN_SHARED_PLACES = _MIN_GROUP_SIZE * _GROUP_COUNT
+# Fewer than ten shared places yield spurious strong correlations by chance
+# (under a two-sided t-test on independent normal variables, P(|r| >= 0.7)
+# drops from ~19% at n=5 to ~2% at n=10).
+_MIN_CORRELATION_PLACES = 10
+# Matches the digest's 12-significant-digit normalization so derived values
+# differing only by floating-point rounding noise count as constant.
+_CONSTANT_RELATIVE_TOLERANCE = 1e-12
 
 type PairingRefusalReason = Literal[
     "insufficient_coverage", "no_observations", "invalid_parameters"
@@ -761,6 +769,95 @@ def _compute_mean_difference(
     return difference if math.isfinite(difference) else None
 
 
+@dataclass(frozen=True)
+class _Correlation:
+    """Pearson correlation across shared places, with an optional caveat."""
+
+    pearson_r: float | None = None
+    r_squared: float | None = None
+    caveat: str | None = None
+
+
+def _compute_scaled_deviations(values: Sequence[float]) -> list[float] | None:
+    """Returns deviations from the mean scaled into `[-1.0, 1.0]`, or None.
+
+    Scaling by the largest absolute deviation prevents overflow or underflow in
+    sum-of-squares products. Caller guarantees `values` is non-constant;
+    returns None if the mean or any deviation overflows.
+    """
+    mean = _compute_finite_mean(values)
+    if mean is None:
+        return None
+    deviations = [value - mean for value in values]
+    largest = max(abs(deviation) for deviation in deviations)
+    if not math.isfinite(largest):
+        return None
+    return [deviation / largest for deviation in deviations]
+
+
+def _compute_pearson_r(
+    by_values: Sequence[float], target_values: Sequence[float]
+) -> float | None:
+    """Computes sample Pearson r for two non-constant sequences, or None.
+
+    Clamps rounding drift outside `[-1.0, 1.0]`, normalizes `-0.0` to `0.0`,
+    and returns None on floating-point overflow.
+    """
+    by_deviations = _compute_scaled_deviations(by_values)
+    target_deviations = _compute_scaled_deviations(target_values)
+    if by_deviations is None or target_deviations is None:
+        return None
+    coefficient = math.sumprod(by_deviations, target_deviations) / math.sqrt(
+        math.sumprod(by_deviations, by_deviations)
+        * math.sumprod(target_deviations, target_deviations)
+    )
+    # Adding 0.0 normalizes negative zero from subnormal underflow to 0.0.
+    return max(-1.0, min(1.0, coefficient)) + 0.0
+
+
+def _correlate_shared_places(paired: PairedCohort) -> _Correlation:
+    """Computes Pearson r and R^2 across all shared places of `paired`.
+
+    Returns empty figures without a caveat below `_MIN_CORRELATION_PLACES`,
+    and empty figures with a caveat when either variable is constant within
+    `_CONSTANT_RELATIVE_TOLERANCE` or overflows.
+    """
+    if len(paired.places) < _MIN_CORRELATION_PLACES:
+        return _Correlation()
+    by_values = [place.by_value for place in paired.places]
+    target_values = [place.target_value for place in paired.places]
+    constant_labels = [
+        _format_cohort_label(cohort)
+        for cohort, values in (
+            (paired.target, target_values),
+            (paired.by, by_values),
+        )
+        if math.isclose(
+            min(values),
+            max(values),
+            rel_tol=_CONSTANT_RELATIVE_TOLERANCE,
+            abs_tol=0.0,
+        )
+    ]
+    if constant_labels:
+        return _Correlation(
+            caveat=(
+                "Every shared place reports the same value for "
+                f"{' and for '.join(constant_labels)}, so the Pearson "
+                "correlation is undefined."
+            )
+        )
+    pearson_r = _compute_pearson_r(by_values, target_values)
+    if pearson_r is None:
+        return _Correlation(
+            caveat=(
+                "The Pearson correlation is not computed, because its "
+                "calculation exceeds the floating-point range."
+            )
+        )
+    return _Correlation(pearson_r=pearson_r, r_squared=pearson_r * pearson_r)
+
+
 def _describe_dropped_places(
     cohort: Cohort,
     other: Cohort,
@@ -835,6 +932,7 @@ def _build_relation_caveats(
     highest_summary: GroupSummary,
     lowest_summary: GroupSummary,
     target_mean_difference: float | None,
+    correlation_caveat: str | None,
 ) -> tuple[str, ...]:
     """Builds the ordered caveats for a `relate_cohorts` result."""
     caveats = list(_collect_aligned_caveats(paired.target, paired.by))
@@ -861,15 +959,23 @@ def _build_relation_caveats(
             f"Some summary statistics for {paired.target.metric_label} "
             "exceeded the floating-point range and are reported as None."
         )
+    if correlation_caveat is not None:
+        caveats.append(correlation_caveat)
     return tuple(caveats)
 
 
-def _describe_methodology(paired: PairedCohort, *, group_size: int) -> str:
-    """Returns the methodology sentence for `relate_cohorts`."""
+def _describe_methodology(
+    paired: PairedCohort, *, group_size: int, has_correlation: bool
+) -> str:
+    """Returns the methodology of `relate_cohorts`.
+
+    The sentence about the correlation is included only when one was
+    computed.
+    """
     shared = len(paired.places)
     target_name = paired.target.metric_label
     by_name = paired.by.metric_label
-    return (
+    methodology = (
         f"Paired the {shared} places with a value for both "
         f"{_format_cohort_label(paired.target)} and "
         f"{_format_cohort_label(paired.by)}, ranked them by {by_name} in "
@@ -877,6 +983,12 @@ def _describe_methodology(paired: PairedCohort, *, group_size: int) -> str:
         f"summarized {target_name} over the {group_size} places with the "
         f"highest and the {group_size} with the lowest {by_name}."
     )
+    if has_correlation:
+        methodology += (
+            " Computed the Pearson correlation coefficient of the two "
+            f"variables, and its square, across all {shared} places."
+        )
+    return methodology
 
 
 def _build_relation_result(
@@ -889,13 +1001,18 @@ def _build_relation_result(
     highest_summary: GroupSummary,
     lowest_summary: GroupSummary,
     target_mean_difference: float | None,
+    correlation: _Correlation,
     caveats: tuple[str, ...],
     step_id: str,
 ) -> OkScriptResult:
     """Builds the `OkScriptResult` for `relate_cohorts`."""
     provenance = merge_provenance(
         paired.provenance,
-        methodology=_describe_methodology(paired, group_size=group_size),
+        methodology=_describe_methodology(
+            paired,
+            group_size=group_size,
+            has_correlation=correlation.pearson_r is not None,
+        ),
     )
     variable_names: dict[str, str] = {
         paired.target.variable_dcid: paired.target.variable_name,
@@ -937,6 +1054,8 @@ def _build_relation_result(
             highest_by_summary=highest_summary,
             lowest_by_summary=lowest_summary,
             target_mean_difference=target_mean_difference,
+            pearson_r=correlation.pearson_r,
+            r_squared=correlation.r_squared,
         ),
         caveats=caveats,
     )
@@ -963,7 +1082,8 @@ def relate_cohorts(
     `min(n, shared // 2)`, so the groups never overlap. The groups are named
     by the `by` value rather than by a direction, because the places a
     question calls the poorest can hold the highest values of a poverty
-    rate.
+    rate. The Pearson correlation of the two variables is computed across
+    every shared place, not only the places of the two groups.
 
     Args:
         target: The variable to summarize, as a table or a cohort.
@@ -980,11 +1100,16 @@ def relate_cohorts(
         variables, reference dates, units, scaling factors, and alignment
         coverage, the shared and dropped place counts, the `highest_by` and
         `lowest_by` entries, each group's count, mean, and median of
-        `target` over its entries, and the highest group's target mean minus
-        the lowest group's. Caveats state the alignments' qualifications,
-        the reference dates when they differ, the places dropped from each
-        side, any cap on the group size, and any summary figure omitted on
-        floating-point overflow. The result is refused with
+        `target` over its entries, the highest group's target mean minus
+        the lowest group's, and the Pearson correlation coefficient of the
+        two variables across all shared places with its square. Caveats
+        state the alignments' qualifications, the reference dates when they
+        differ, the places dropped from each side, any cap on the group
+        size, any summary figure omitted on floating-point overflow, and
+        why the correlation is None when a variable has the same value in
+        every shared place or the calculation overflows. The correlation
+        is also None, without a caveat, for fewer than ten shared places.
+        The result is refused with
         `invalid_parameters` when `n` is not an integer of at least 1, when
         `target` and `by` measure the same variable, or when fewer than two
         places are shared, and with the pairing's reason when the inputs
@@ -1043,6 +1168,7 @@ def relate_cohorts(
     target_mean_difference = _compute_mean_difference(
         highest_summary, lowest_summary
     )
+    correlation = _correlate_shared_places(paired)
     caveats = _build_relation_caveats(
         paired,
         n=n,
@@ -1050,6 +1176,7 @@ def relate_cohorts(
         highest_summary=highest_summary,
         lowest_summary=lowest_summary,
         target_mean_difference=target_mean_difference,
+        correlation_caveat=correlation.caveat,
     )
     return _build_relation_result(
         paired,
@@ -1060,6 +1187,7 @@ def relate_cohorts(
         highest_summary=highest_summary,
         lowest_summary=lowest_summary,
         target_mean_difference=target_mean_difference,
+        correlation=correlation,
         caveats=caveats,
         step_id=step_id,
     )

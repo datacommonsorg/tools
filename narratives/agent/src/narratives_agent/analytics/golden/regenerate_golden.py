@@ -600,6 +600,46 @@ def _build_relation_tables() -> tuple[ObservationTable, ObservationTable]:
     return health, income
 
 
+def _build_correlated_relation_tables() -> tuple[
+    ObservationTable, ObservationTable
+]:
+    """Builds a health rate and an income on 2022 for the same twelve counties.
+
+    Twelve shared places are enough for `relate_cohorts` to compute a
+    correlation, which the five places that `_build_relation_tables` shares
+    are too few for. The health rate mostly rises as the income falls.
+    """
+    places = [f"geoId/060{index:02d}" for index in range(1, 13)]
+    names = {place: f"County {int(place[-2:])}" for place in places}
+    income = _build_table(
+        _build_rows_on(
+            places,
+            "2022",
+            [float(value) for value in range(95_000, 35_000, -5_000)],
+        ),
+        variable=("Median_Income_Household", "Median household income"),
+        names=names,
+        parent_place_dcid="geoId/06",
+        child_place_type="County",
+        unit="USDollar",
+    )
+    health = _build_table(
+        _build_rows_on(
+            places,
+            "2022",
+            [7.5, 9.0, 8.0, 8.5, 10.5, 9.5, 11.0, 10.0, 12.5, 11.5, 12.0, 13.5],
+        ),
+        variable=_DIABETES_VARIABLE,
+        names=names,
+        parent_place_dcid="geoId/06",
+        child_place_type="County",
+        facet_id=_WIKIDATA_FACET_ID,
+        source=_WIKIDATA_SOURCE,
+        unit="Percent",
+    )
+    return health, income
+
+
 def _build_timeseries_cases() -> JsonObject:
     """Builds the time-series and multi-decade summary golden cases."""
     positive = _build_multi_decade_table()
@@ -826,8 +866,13 @@ def _build_derived_cases() -> JsonObject:
 
 
 def _build_relation_cases() -> JsonObject:
-    """Builds the `relate_cohorts` two-cohort golden case and refusal."""
+    """Builds the `relate_cohorts` golden cases and refusal.
+
+    The two-cohort case shares five places, too few for a correlation; the
+    correlated case shares twelve.
+    """
     relation_target, relation_by = _build_relation_tables()
+    correlated_target, correlated_by = _build_correlated_relation_tables()
     sparse_target = _build_sparse_cohort_table(
         variable=_DIABETES_VARIABLE,
         unit="Percent",
@@ -835,6 +880,9 @@ def _build_relation_cases() -> JsonObject:
     return {
         "relation_two_cohorts": relate_cohorts(
             relation_target, relation_by, n=2
+        ).to_dict(),
+        "relation_correlated_cohorts": relate_cohorts(
+            correlated_target, correlated_by, n=3
         ).to_dict(),
         "refusal_relation_insufficient_coverage": relate_cohorts(
             sparse_target, _build_cohort_table()

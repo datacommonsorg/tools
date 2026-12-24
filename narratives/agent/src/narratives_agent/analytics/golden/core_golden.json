@@ -4780,6 +4780,175 @@
     "message": "Units differ: Nominal GDP (Amount_EconomicActivity_GrossDomesticProduction_Nominal) reports USDollar; Government debt (Amount_Debt_Government) reports Euro.",
     "reason": "unit_mismatch"
   },
+  "relation_correlated_cohorts": {
+    "caveats": [],
+    "coverage": null,
+    "metrics": {
+      "by_contributing_places": 12,
+      "by_only_place_count": 0,
+      "by_reference_date": "2022",
+      "by_requested_places": 12,
+      "by_scaling_factor": null,
+      "by_unit": "USDollar",
+      "by_variable_dcid": "Median_Income_Household",
+      "group_size": 3,
+      "highest_by": [
+        {
+          "by_value": 95000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06001",
+          "place_name": "County 1",
+          "rank": 1,
+          "target_value": 7.5
+        },
+        {
+          "by_value": 90000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06002",
+          "place_name": "County 2",
+          "rank": 2,
+          "target_value": 9.0
+        },
+        {
+          "by_value": 85000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06003",
+          "place_name": "County 3",
+          "rank": 3,
+          "target_value": 8.0
+        }
+      ],
+      "highest_by_summary": {
+        "count": 3,
+        "target_mean": 8.166666666666666,
+        "target_median": 8.0
+      },
+      "lowest_by": [
+        {
+          "by_value": 40000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06012",
+          "place_name": "County 12",
+          "rank": 12,
+          "target_value": 13.5
+        },
+        {
+          "by_value": 45000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06011",
+          "place_name": "County 11",
+          "rank": 11,
+          "target_value": 12.0
+        },
+        {
+          "by_value": 50000.0,
+          "is_tied": false,
+          "place_dcid": "geoId/06010",
+          "place_name": "County 10",
+          "rank": 10,
+          "target_value": 11.5
+        }
+      ],
+      "lowest_by_summary": {
+        "count": 3,
+        "target_mean": 12.333333333333334,
+        "target_median": 12.0
+      },
+      "n": 3,
+      "pearson_r": -0.9238162719524258,
+      "r_squared": 0.8534365043240782,
+      "shared_place_count": 12,
+      "target_contributing_places": 12,
+      "target_mean_difference": -4.166666666666668,
+      "target_only_place_count": 0,
+      "target_reference_date": "2022",
+      "target_requested_places": 12,
+      "target_scaling_factor": null,
+      "target_unit": "Percent",
+      "target_variable_dcid": "Percent_Person_WithDiabetes"
+    },
+    "provenance": {
+      "facet_ids": [
+        "12850099660527362240",
+        "18369491376878146239"
+      ],
+      "methodology": "Paired the 12 places with a value for both Diabetes prevalence on 2022 and Median household income on 2022, ranked them by Median household income in descending order with places of the same value sharing a rank, and summarized Diabetes prevalence over the 3 places with the highest and the 3 with the lowest Median household income. Computed the Pearson correlation coefficient of the two variables, and its square, across all 12 places.",
+      "sources": [
+        {
+          "dataset": null,
+          "date_range": null,
+          "license": null,
+          "name": "wikidata.org",
+          "provider": null,
+          "url": "https://www.wikidata.org/wiki/Wikidata:Main_Page",
+          "variable_dcid": "Percent_Person_WithDiabetes",
+          "variable_name": "Diabetes prevalence"
+        },
+        {
+          "dataset": null,
+          "date_range": null,
+          "license": null,
+          "name": "datatopics.worldbank.org",
+          "provider": null,
+          "url": "https://datatopics.worldbank.org/world-development-indicators/",
+          "variable_dcid": "Median_Income_Household",
+          "variable_name": "Median household income"
+        }
+      ]
+    },
+    "refusal_reason": null,
+    "scaling_factor": null,
+    "script": "relate_cohorts",
+    "status": "ok",
+    "step_id": "s1",
+    "unit": "Percent",
+    "variable_names": {
+      "Median_Income_Household": "Median household income",
+      "Percent_Person_WithDiabetes": "Diabetes prevalence"
+    },
+    "variable_provenance": {
+      "Median_Income_Household": {
+        "facet_ids": [
+          "18369491376878146239"
+        ],
+        "methodology": null,
+        "sources": [
+          {
+            "dataset": null,
+            "date_range": null,
+            "license": null,
+            "name": "datatopics.worldbank.org",
+            "provider": null,
+            "url": "https://datatopics.worldbank.org/world-development-indicators/",
+            "variable_dcid": "Median_Income_Household",
+            "variable_name": "Median household income"
+          }
+        ]
+      },
+      "Percent_Person_WithDiabetes": {
+        "facet_ids": [
+          "12850099660527362240"
+        ],
+        "methodology": null,
+        "sources": [
+          {
+            "dataset": null,
+            "date_range": null,
+            "license": null,
+            "name": "wikidata.org",
+            "provider": null,
+            "url": "https://www.wikidata.org/wiki/Wikidata:Main_Page",
+            "variable_dcid": "Percent_Person_WithDiabetes",
+            "variable_name": "Diabetes prevalence"
+          }
+        ]
+      }
+    },
+    "variables": [
+      "Percent_Person_WithDiabetes",
+      "Median_Income_Household"
+    ]
+  },
   "relation_two_cohorts": {
     "caveats": [
       "Diabetes prevalence is compared on 2021 and Median household income on 2022, the reference date of each cohort.",
@@ -4842,6 +5011,8 @@
         "target_median": 11.75
       },
       "n": 2,
+      "pearson_r": null,
+      "r_squared": null,
       "shared_place_count": 5,
       "target_contributing_places": 6,
       "target_mean_difference": -3.5,

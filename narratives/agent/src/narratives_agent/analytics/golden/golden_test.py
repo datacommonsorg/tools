@@ -87,6 +87,7 @@ _REQUIRED_CASES = (
     "derived_digest",
     "derived_digest_prompt",
     "relation_two_cohorts",
+    "relation_correlated_cohorts",
     "refusal_relation_insufficient_coverage",
     "reduce_series_window_cohort",
     "reduce_series_latest_period_percent_change",

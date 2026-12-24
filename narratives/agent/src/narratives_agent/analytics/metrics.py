@@ -830,8 +830,10 @@ class RelationMetrics:
     places with the largest `by` values, largest first, and `lowest_by` the
     smallest, smallest first. `target_mean_difference` is the highest
     group's target mean minus the lowest group's, in the target's unit.
-    Each side's `contributing_places` of `requested_places` is that side's
-    alignment coverage on its own reference date, before the intersection.
+    `pearson_r` and `r_squared` describe every shared place, not only the
+    two groups. Each side's `contributing_places` of `requested_places` is
+    that side's alignment coverage on its own reference date, before the
+    intersection.
 
     Attributes:
         target_variable_dcid: DCID of the `target` variable.
@@ -873,6 +875,18 @@ class RelationMetrics:
         target_mean_difference: `highest_by_summary.target_mean` minus
             `lowest_by_summary.target_mean`; None when either group mean is
             None or their difference exceeds the finite floating-point range.
+        pearson_r: Sample Pearson correlation coefficient of `by_value` and
+            `target_value` across all shared places, in `[-1.0, 1.0]`. It is
+            None when fewer than ten places are shared. It is also None,
+            with a caveat on the result, when every shared place has the
+            same value for either variable or when the computation exceeds
+            the finite floating-point range.
+        r_squared: `pearson_r` squared, the coefficient of determination,
+            in `[0.0, 1.0]`. It is None exactly when `pearson_r` is None.
+
+    Raises:
+        ValueError: If only one of `pearson_r` and `r_squared` is None, or
+            if either lies outside its range.
     """
 
     script: ClassVar[ScriptName] = "relate_cohorts"
@@ -899,6 +913,30 @@ class RelationMetrics:
     highest_by_summary: GroupSummary
     lowest_by_summary: GroupSummary
     target_mean_difference: float | None
+    pearson_r: float | None
+    r_squared: float | None
+
+    def __post_init__(self) -> None:
+        """Rejects a correlation that is half set or outside its range."""
+        if self.pearson_r is None and self.r_squared is None:
+            return
+        if self.pearson_r is None or self.r_squared is None:
+            raise ValueError(
+                "RelationMetrics.pearson_r and r_squared must both be None "
+                f"or both be numbers, not {self.pearson_r} and "
+                f"{self.r_squared}."
+            )
+        # A `NaN` fails both comparisons, so it is rejected as well.
+        if not -1.0 <= self.pearson_r <= 1.0:
+            raise ValueError(
+                "RelationMetrics.pearson_r must lie in [-1.0, 1.0], not "
+                f"{self.pearson_r}."
+            )
+        if not 0.0 <= self.r_squared <= 1.0:
+            raise ValueError(
+                "RelationMetrics.r_squared must lie in [0.0, 1.0], not "
+                f"{self.r_squared}."
+            )
 
 
 type ScriptMetrics = (
