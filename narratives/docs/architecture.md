@@ -563,8 +563,8 @@ drives the UI:
   feedback", or "Feedback removed" for `null`.
 - **Rejects:** the selection reverts to the previous vote and a toast reads
   "Feedback could not be sent".
-- **Pending:** further clicks are ignored. The buttons use `aria-disabled`, so
-  keyboard focus stays on the button that was pressed.
+- **Pending:** further clicks are ignored, and keyboard focus stays on the
+  button that was pressed.
 
 The row renders only for an answer whose status is `done` and whose text has
 finished revealing. It sits outside the answer card, so the PDF export leaves

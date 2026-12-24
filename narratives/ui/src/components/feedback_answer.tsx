@@ -68,9 +68,10 @@ const VOTE_OPTIONS: readonly VoteOption[] = [
 // A 32px circle; the `after:` overlay pads the hit area to 44px, the minimum
 // touch target, without growing the visible button.
 const VOTE_BUTTON_CLASSES =
-  "relative w-8 h-8 flex items-center justify-center rounded-full transition-colors aria-disabled:opacity-60 after:absolute after:-inset-1.5 after:content-['']";
+  "relative w-8 h-8 flex items-center justify-center rounded-full transition-colors aria-disabled:opacity-60 aria-disabled:cursor-default after:absolute after:-inset-1.5 after:content-['']";
 const VOTE_SELECTED_CLASSES = 'bg-button-hover text-on-surface';
-const VOTE_IDLE_CLASSES = 'hover:bg-button-hover text-on-surface-variant';
+const VOTE_IDLE_CLASSES =
+  'not-aria-disabled:hover:bg-button-hover text-on-surface-variant';
 
 /**
  * Asks whether the answer was useful, with an up and a down vote. Casting a
@@ -101,7 +102,7 @@ export function AnswerFeedback({ onSubmit }: AnswerFeedbackProps) {
   };
 
   return (
-    <div className="px-2 pt-1 flex items-center justify-end m-0">
+    <div className="px-2 pt-1 flex items-center justify-end">
       <p className="text-on-surface-variant text-caption mr-2">
         {FEEDBACK_PROMPT}
       </p>

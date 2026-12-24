@@ -60,11 +60,12 @@ interface ToastProps {
  *
  * Deliberately self-dismissing rather than a queue: its callers, the PDF
  * export and the answer feedback vote, each show one message at a time.
+ * `role="status"` rather than `alert` — this confirms something the user
+ * asked for, so it should not interrupt them.
+ *
  * Toasts from separate callers share one position and draw over each other;
  * lift toast state to a single owner if two can appear within
  * {@link VISIBLE_MS} of each other.
- * `role="status"` rather than `alert` — this confirms something the user
- * asked for, so it should not interrupt them.
  *
  * Give each notification its own React `key`: the toast does not reset its
  * countdown or exit state when `message` changes in place.
