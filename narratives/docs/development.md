@@ -185,7 +185,7 @@ server to stamp.
 
 The debug drawer is available on a settled turn when the page URL has `?debug`
 or when the agent's debug report mode is `on` (see
-[Turn debug reports](deployment.md#turn-debug-reports-debug_report-and-build_sha)).
+[Turn debug reports](deployment.md#turn-debug-reports-debug_report-debug_report_tables-and-build_sha)).
 Its Tokens tab shows the token counts that Gemini reported for the turn. The
 Token totals section covers the whole turn:
 

@@ -23,6 +23,7 @@ not drop the connection while the turn waits on slow upstream calls.
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -36,7 +37,8 @@ from starlette.background import BackgroundTask
 
 from narratives_agent.server.responses import ClosingEventSourceResponse
 from narratives_agent.workflows.chat_pipeline import run_turn
-from narratives_agent.workflows.sse_frames import SseFrame
+from narratives_agent.workflows.debug_report import iter_debug_report_json
+from narratives_agent.workflows.sse_frames import DebugReportFrame, SseFrame
 from narratives_agent.workflows.transcript import (
     MAX_QUERY_CHARS,
     IdempotencyKey,
@@ -46,6 +48,7 @@ from narratives_agent.workflows.transcript import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_SECONDS = 15
 
@@ -86,6 +89,7 @@ class ChatRequest(BaseModel):
         default_factory=lambda: uuid.uuid4().hex
     )
     debug: bool = False
+    debug_tables: bool = False
 
 
 def _heartbeat() -> ServerSentEvent:
@@ -93,11 +97,29 @@ def _heartbeat() -> ServerSentEvent:
     return ServerSentEvent(event="heartbeat", data="{}")
 
 
+def _encode_debug_report_sse(frame: DebugReportFrame, event_id: int) -> bytes:
+    """Encodes a debug report frame as the bytes of one SSE event.
+
+    Runs in a worker thread. `iter_debug_report_json` encodes table rows in
+    batches, so the event loop is blocked for one batch at a time. The JSON
+    is single-line ASCII, so framing it with
+    `ServerSentEvent.DEFAULT_SEPARATOR` matches `ServerSentEvent.encode()`.
+    """
+    sep = ServerSentEvent.DEFAULT_SEPARATOR
+    chunks = [f"id: {event_id}{sep}event: {frame.event}{sep}data: ".encode()]
+    chunks.extend(
+        chunk.encode() for chunk in iter_debug_report_json(frame.report)
+    )
+    chunks.append(f"{sep}{sep}".encode())
+    return b"".join(chunks)
+
+
 async def _turn_events(
     transcript: Transcript,
     *,
     request_debug: bool = False,
-) -> AsyncGenerator[ServerSentEvent]:
+    request_debug_tables: bool = False,
+) -> AsyncGenerator[ServerSentEvent | bytes]:
     """Runs the turn in a task and yields its events as they arrive.
 
     The turn runs in its own task because the discovery phase reports model
@@ -116,7 +138,12 @@ async def _turn_events(
 
     async def produce() -> None:
         try:
-            await run_turn(transcript, emit, request_debug=request_debug)
+            await run_turn(
+                transcript,
+                emit,
+                request_debug=request_debug,
+                request_debug_tables=request_debug_tables,
+            )
         finally:
             queue.put_nowait(None)
 
@@ -125,11 +152,23 @@ async def _turn_events(
         event_id = 0
         while (frame := await queue.get()) is not None:
             event_id += 1
-            yield ServerSentEvent(
-                data=json.dumps(frame.payload()),
-                event=frame.event,
-                id=str(event_id),
-            )
+            if isinstance(frame, DebugReportFrame):
+                # `terminal` has already been sent, so a report that cannot
+                # be serialized is logged and omitted.
+                try:
+                    encoded = await asyncio.to_thread(
+                        _encode_debug_report_sse, frame, event_id
+                    )
+                except TypeError, ValueError:
+                    logger.exception("Failed to serialize debug_report frame")
+                    continue
+                yield encoded
+            else:
+                yield ServerSentEvent(
+                    data=json.dumps(frame.payload()),
+                    event=frame.event,
+                    id=str(event_id),
+                )
     finally:
         task.cancel()
         # The wait is shielded because sse-starlette's AnyIO cancel scope
@@ -192,7 +231,8 @@ async def chat_stream(request: Request) -> ClosingEventSourceResponse:
         "compacted_summary": "summary of compacted turns, or null",
         "conversation_id": "ID from the previous terminal event, or null",
         "idempotency_key": "optional client-generated key",
-        "debug": false
+        "debug": false,
+        "debug_tables": false
     }
 
     Raises:
@@ -217,7 +257,11 @@ async def chat_stream(request: Request) -> ClosingEventSourceResponse:
             status_code=400,
             detail={"reason": "transcript_invalid", "message": str(error)},
         ) from error
-    events = _turn_events(transcript, request_debug=body.debug)
+    events = _turn_events(
+        transcript,
+        request_debug=body.debug,
+        request_debug_tables=body.debug_tables,
+    )
 
     async def close_events() -> None:
         # `events.aclose` itself cannot be the task: it is a builtin method,

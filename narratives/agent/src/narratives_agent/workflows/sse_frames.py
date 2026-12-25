@@ -413,7 +413,8 @@ class DebugReportFrame:
         """Returns the `data` payload of the frame.
 
         Returns:
-            A finite snake_case JSON object representing the debug report.
+            A finite snake_case JSON object representing the debug report,
+            without the table rows that `iter_debug_report_json` adds.
         """
         return self.report.to_dict()
 

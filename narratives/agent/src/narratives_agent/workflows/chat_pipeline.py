@@ -1111,6 +1111,7 @@ async def run_turn(
     emit: Emit,
     *,
     request_debug: bool = False,
+    request_debug_tables: bool = False,
 ) -> None:
     """Runs one chat turn and emits its typed SSE frames through `emit`.
 
@@ -1142,6 +1143,8 @@ async def run_turn(
             idempotency key, and prior turns.
         emit: The callback invoked with each SSE frame of the turn.
         request_debug: Whether the client requested turn debug reporting.
+        request_debug_tables: Whether the client requested cached table rows in
+            the debug report.
     """
     settings = get_settings()
     idempotency_key = transcript.current_idempotency_key
@@ -1300,7 +1303,12 @@ async def run_turn(
             )
         ):
             report = build_debug_report(
-                record, config=config, build_sha=settings.build_sha
+                record,
+                config=config,
+                build_sha=settings.build_sha,
+                include_table_rows=(
+                    settings.debug_report_tables and request_debug_tables
+                ),
             )
             emit(DebugReportFrame(report=report))
 

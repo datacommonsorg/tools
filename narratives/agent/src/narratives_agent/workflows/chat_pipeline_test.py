@@ -151,6 +151,7 @@ from narratives_agent.mcp import client as mcp_client
 from narratives_agent.settings import (
     DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     DEBUG_REPORT_ENV,
+    DEBUG_REPORT_TABLES_ENV,
     ENABLE_CHAT_ENV,
     HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
     UNAVAILABLE_MESSAGE_ENV,
@@ -224,6 +225,7 @@ from narratives_agent.workflows.specification import (
 )
 from narratives_agent.workflows.sse_frames import (
     BlockContentFrame,
+    DebugReportFrame,
     EventName,
     SseFrame,
     serialize_source,
@@ -5584,6 +5586,42 @@ async def test_debug_report_gating_matrix(
     assert ("debug_report" in event_names) is should_emit
     if should_emit:
         assert turn.events[-1][0] == "debug_report"
+
+
+@pytest.mark.parametrize(
+    ("debug_tables_env", "request_debug_tables", "should_include_rows"),
+    [
+        ("true", True, True),
+        ("true", False, False),
+        (None, True, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_debug_report_table_rows_gating_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    debug_tables_env: str | None,
+    request_debug_tables: bool,
+    should_include_rows: bool,
+) -> None:
+    # Test: Gating of table rows in the debug report.
+    # Situation: `DEBUG_REPORT` is "on", with combinations of
+    #   `DEBUG_REPORT_TABLES` and `request_debug_tables`.
+    # Expectation: The table of the emitted report has rows only when
+    #   `DEBUG_REPORT_TABLES` is enabled and `request_debug_tables` is True.
+    monkeypatch.setenv(DEBUG_REPORT_ENV, "on")
+    if debug_tables_env is not None:
+        monkeypatch.setenv(DEBUG_REPORT_TABLES_ENV, debug_tables_env)
+    frames: list[SseFrame] = []
+
+    await chat_pipeline.run_turn(
+        _TRANSCRIPT, frames.append, request_debug_tables=request_debug_tables
+    )
+
+    report_frame = frames[-1]
+    assert isinstance(report_frame, DebugReportFrame)
+    (table,) = report_frame.report.tables
+    assert (table.rows is not None) is should_include_rows
 
 
 @pytest.mark.parametrize(
