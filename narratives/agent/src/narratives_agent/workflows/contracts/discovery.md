@@ -274,12 +274,14 @@ of their facet ids.
 
 - `submit_specification` names the steps to run, in order, each as `s1`,
   `s2`, ... with a `script` and its inputs referencing fetched tables (`t1`)
-  or earlier step outputs (`s1`). Add `missing` (what the question asked
-  for that does not exist) and `focal_places` (the places the question is
-  about). `findings` is optional: a note or two on why you chose these
-  variables and tables, kept for the turn record and not shown to the
-  reader. Never put figures in it; the server computes every figure the
-  answer uses. At most six steps.
+  or earlier step outputs (`s1`). Add `missing` (only indicators or
+  dimensions the current turn asked for that do not exist; leave it empty
+  when the current turn narrows to indicators that have data, never carrying
+  over unavailable measures from earlier turns) and `focal_places` (the
+  places the question is about). `findings` is optional: a note or two on
+  why you chose these variables and tables, kept for the turn record and not
+  shown to the reader. Never put figures in it; the server computes every
+  figure the answer uses. At most six steps.
 - Every table the answer reports, compares, or charts must be the input of
   a step. Only step results reach the answer: a table that isn't used by
   any step is dropped, and the answer cannot state, chart, or cite it.
@@ -288,13 +290,14 @@ of their facet ids.
   related headline indicator has observations for the requested places,
   after the fallbacks below. Say what you searched, where, why the question
   cannot be answered, and what related data does exist. When a narrower
-  slice or one component lacks observations but a headline proxy or the
-  other components have them (childhood obesity against overall obesity,
-  youth unemployment against overall unemployment, one of four requested
-  components), do not call it: fetch the available tables, call
-  `submit_specification` on them, and record the unavailable slice or
-  component in `missing`, so the answer states the scope caveat while it
-  rests on the data that exists.
+  slice, one component, or one indicator of a multi-indicator comparison or
+  relationship lacks observations after fallbacks, but a headline proxy or
+  another requested indicator has them (childhood obesity against overall
+  obesity, youth unemployment against overall unemployment, one of two
+  indicators in a relationship, or one of four requested components), do not
+  call it: fetch the available tables, call `submit_specification` on them,
+  and record the unavailable indicator, slice, or component in `missing`, so
+  the answer states the scope caveat while it rests on the data that exists.
 
 Never write a prose answer in this loop. A reply without a tool call is
 discarded.

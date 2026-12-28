@@ -23,6 +23,7 @@
 import { domAnimation, LazyMotion, m, useReducedMotion } from 'motion/react';
 import { useId } from 'react';
 import { createPortal } from 'react-dom';
+import { MODAL_CARD_CLASSES } from '@/src/components/modal';
 import { MessageText } from '@/src/components/text_message';
 import { getInstanceConfig } from '@/src/config/instance_config';
 import {
@@ -71,11 +72,13 @@ export function UnavailableView() {
             without clipping its top. */}
         {createPortal(
           <div className="fixed inset-0 z-modal flex overflow-y-auto p-4 bg-scrim/30 motion-safe:animate-fade-in">
-            <m.div
+            {/* A region named by its title, not a dialog: the user cannot
+                close or answer it, and it is the page's content while chat
+                is off. */}
+            <m.section
               variants={INTRO_FADE_UP_VARIANTS}
-              role="note"
               aria-labelledby={titleId}
-              className="m-auto w-full max-w-160 @container rounded-dialog overflow-clip unavailable-art shadow-elevated text-left"
+              className={`m-auto w-full max-w-160 @container ${MODAL_CARD_CLASSES} overflow-clip unavailable-art`}
             >
               {/* Starts the text over the artwork's lower part at any note
                   width. */}
@@ -93,7 +96,7 @@ export function UnavailableView() {
                   <MessageText message={unavailableMessage} />
                 </p>
               </div>
-            </m.div>
+            </m.section>
           </div>,
           document.body,
         )}

@@ -273,11 +273,14 @@ Otherwise, the request runs through the agent loop in five steps:
 3. **Answer synthesis (`synthesis`):** The synthesis phase
    (`workflows/synthesis.py`, `workflows/blocks.py`, `workflows/charts.py`, and
    `workflows/chart_defaults.py`) writes the answer from the digest alone. The
-   prompt holds the digest's computed results (with floats rounded to display
-   precision), the numbered sources, the missing-data notes, the pattern's
-   directive, and a table inventory naming each cached table's variable, unit,
-   places, and dates; externally sourced text (variable names, source names, and
-   missing-data notes) stays in typed fields until the message is rendered. A
+   prompt holds the digest's computed results (preserving numeric precision
+   after stripping floating-point representation noise and integer `.0`
+   suffixes, so the UI rounds figures once at display time and aligns table
+   column precision), the numbered sources, the missing-data notes, the
+   pattern's directive, and a table inventory naming each cached table's
+   variable, unit, places, and dates; externally sourced text (variable names,
+   source names, and missing-data notes) stays in typed fields until the
+   message is rendered. A
    citation is one source as cited for one variable: each fetched table's
    source carries the table's variable, so two variables drawn from one source
    are two numbered sources, and each numbered source names its variable. Each
@@ -308,7 +311,9 @@ Otherwise, the request runs through the agent loop in five steps:
    `intro` and the measures as `items`, both in plain text. The app shows
    that list as a "Data gaps" section after the answer's blocks and above
    the citations, and does not render the block's Markdown. A label that no
-   list follows stays ordinary text. Resolution is set membership against
+   list follows stays ordinary text. When the turn has no data or its digest
+   carries no missing-data notes, a parsed Data gaps block is dropped rather
+   than emitted. Resolution is set membership against
    the turn cache: an unknown table, a place or date the table does not hold, a
    unit mismatch across the tables on one axis, a `line` whose date bounds
    leave a charted table without a place holding two dates, or a kind the

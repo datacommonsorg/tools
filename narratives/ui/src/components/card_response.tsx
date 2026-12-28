@@ -37,7 +37,9 @@ import {
   renderWithCitations,
 } from '@/src/components/chip_citation';
 import { classifyLinkHref, Link } from '@/src/components/link';
+import { NumericPrecisionProvider } from '@/src/components/value_numeric';
 import type { ProvenanceItem } from '@/src/hooks/use_sse_chat';
+import type { ColumnNumericPrecision } from '@/src/utils/format_number';
 import {
   analyzeMarkdownTable,
   citationsIn,
@@ -371,6 +373,7 @@ const EMPTY_ANALYSIS: TableAnalysis = {
   numericColumns: new Set<number>(),
   hoistedCitations: new Map<number, number[]>(),
   rankColumns: new Set<number>(),
+  columnPrecision: new Map<number, ColumnNumericPrecision>(),
 };
 
 const TableAnalysisContext = createContext<TableAnalysis>(EMPTY_ANALYSIS);
@@ -529,11 +532,13 @@ function joinHeaderTail(children: ReactNode, gaps: number): ReactNode {
  * even when flush right.
  */
 function DataCell({ children, colIndex, style, sources }: MarkdownCellProps) {
-  const { numericColumns, hoistedCitations, rankColumns } =
+  const { numericColumns, hoistedCitations, rankColumns, columnPrecision } =
     useContext(TableAnalysisContext);
   const isNumeric = colIndex !== undefined && numericColumns.has(colIndex);
   const isRank = colIndex !== undefined && rankColumns.has(colIndex);
   const hoisted = colIndex !== undefined && hoistedCitations.has(colIndex);
+  const precision =
+    colIndex !== undefined ? columnPrecision.get(colIndex) : undefined;
 
   return (
     <td
@@ -546,7 +551,9 @@ function DataCell({ children, colIndex, style, sources }: MarkdownCellProps) {
       style={style}
     >
       <HideCitationsProvider value={hoisted}>
-        {renderWithCitations(children, sources)}
+        <NumericPrecisionProvider value={precision}>
+          {renderWithCitations(children, sources)}
+        </NumericPrecisionProvider>
       </HideCitationsProvider>
     </td>
   );

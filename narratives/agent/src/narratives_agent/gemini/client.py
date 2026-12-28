@@ -132,22 +132,18 @@ _BLOCKED_REASONS = frozenset(
     }
 )
 
-# Candidate `finishReason` names indicating that Gemini halted generation on a
+# Candidate `finishReason` values indicating that Gemini halted generation on a
 # safety, prohibited-content, terminology-blocklist, sensitive-PII, or Model
-# Armor filter after the input prompt passed `promptFeedback` screening. Names
-# are compared rather than enum members because Vertex AI reports a Model
-# Armor response block as `MODEL_ARMOR`, which `google-genai` does not define
-# on `FinishReason`; the SDK parses an unknown value into a member whose
-# `name` is the raw string. `RECITATION` is excluded because verbatim
-# training-data recitation on model output is a generation failure rather
-# than an unsafe request.
+# Armor filter after the input prompt passed `promptFeedback` screening.
+# `RECITATION` is excluded because verbatim training-data recitation on model
+# output is a generation failure rather than an unsafe request.
 _BLOCKED_FINISH_REASONS = frozenset(
     {
-        types.FinishReason.SAFETY.name,
-        types.FinishReason.PROHIBITED_CONTENT.name,
-        types.FinishReason.BLOCKLIST.name,
-        types.FinishReason.SPII.name,
-        "MODEL_ARMOR",
+        types.FinishReason.SAFETY,
+        types.FinishReason.PROHIBITED_CONTENT,
+        types.FinishReason.BLOCKLIST,
+        types.FinishReason.SPII,
+        types.FinishReason.MODEL_ARMOR,
     }
 )
 
@@ -262,11 +258,17 @@ def reset_client() -> None:
 
 
 def _build_client(key: _ClientKey) -> genai.Client:
-    """Builds an SDK client for the given credential selection."""
+    """Builds an SDK client for the given credential selection.
+
+    Sets `retry_options` to a single attempt so the SDK does not apply hidden
+    retries on resources that otherwise default to multiple attempts; callers
+    manage retries explicitly under their own timeout budgets.
+    """
     http_options = types.HttpOptions(
         timeout=_REQUEST_TIMEOUT_MS,
         client_args={"limits": _CONNECTION_LIMITS},
         async_client_args={"limits": _CONNECTION_LIMITS},
+        retry_options=types.HttpRetryOptions(attempts=1),
     )
     if key.use_vertexai:
         return genai.Client(
@@ -419,7 +421,7 @@ def _candidate_block_reason(
     if response is None or not response.candidates:
         return None
     reason = response.candidates[0].finish_reason
-    if reason is not None and reason.name in _BLOCKED_FINISH_REASONS:
+    if reason in _BLOCKED_FINISH_REASONS:
         return reason.name
     return None
 

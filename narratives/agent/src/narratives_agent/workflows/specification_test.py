@@ -214,6 +214,23 @@ def test_every_model_field_carries_a_description() -> None:
             )
 
 
+def test_specification_missing_field_scopes_gaps_to_current_turn() -> None:
+    # Test: Model-facing description of `AnalysisSpecification.missing`.
+    # Situation: The `submit_specification` declaration schema generated for
+    #   the discovery loop.
+    # Expectation: The `missing` property description scopes entries to the
+    #   current turn and prohibits carrying over unavailable indicators from
+    #   earlier turns.
+    schema = build_specification_declarations()[0].parameters_json_schema
+    assert isinstance(schema, dict)
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    missing_description = properties["missing"]["description"]
+    assert isinstance(missing_description, str)
+    assert "current turn" in missing_description
+    assert "earlier turns" in missing_description
+
+
 def test_steps_validate_into_their_script_models_with_defaults() -> None:
     # Test: The discriminated union of steps.
     # Situation: A derived metric over `t2` and `t1`, then a ranking of its

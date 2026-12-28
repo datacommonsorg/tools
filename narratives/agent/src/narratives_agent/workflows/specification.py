@@ -620,7 +620,7 @@ class AnalysisSpecification(BaseModel):
         findings: The model's notes on why these variables and tables were
             chosen. They are kept for the turn record and are not part of
             the digest, which holds only computed figures.
-        missing: Indicators or dimensions the question asked for that Data
+        missing: Indicators or dimensions the current turn asked for that Data
             Commons does not have.
         related: Related indicators or angles the model left aside, in plain
             words. They ground the follow-up questions and are never part of
@@ -647,8 +647,10 @@ class AnalysisSpecification(BaseModel):
     missing: list[str] = Field(
         default_factory=list,
         description=(
-            "Indicators or dimensions the question asked for that Data "
-            "Commons does not have."
+            "Indicators or dimensions the current turn asked for that Data "
+            "Commons does not have. Leave empty when the current turn's "
+            "requested indicators have data; never carry over unavailable "
+            "indicators from earlier turns."
         ),
     )
     related: list[str] = Field(

@@ -15,8 +15,8 @@
  */
 
 /**
- * @fileoverview Reads a markdown table's AST to find its numeric columns and
- * its per-column citations.
+ * @fileoverview Reads a markdown table's AST to find its numeric columns,
+ * per-column numeric precision, and per-column citations.
  */
 
 import {
@@ -24,6 +24,8 @@ import {
   parseCitationNumbers,
 } from '@/src/utils/citation_marker';
 import {
+  type ColumnNumericPrecision,
+  computeColumnNumericPrecision,
   isNeutralText,
   isNumericText,
   isYearText,
@@ -53,6 +55,8 @@ export interface TableAnalysis {
   hoistedCitations: ReadonlyMap<number, number[]>;
   /** Columns headed "Rank", whose short ordinal numbers are centered. */
   rankColumns: ReadonlySet<number>;
+  /** Per-column decimal precision for non-rank numeric columns. */
+  columnPrecision: ReadonlyMap<number, ColumnNumericPrecision>;
 }
 
 /** Concatenates every text node under `node`. */
@@ -140,9 +144,9 @@ function rowsOf(
 const RANK_HEADER = /^rank$/i;
 
 /**
- * Works out which columns hold values, which carry one shared citation, and
- * which are rank columns. Each answer needs the whole column, which a single
- * cell cannot see.
+ * Works out which columns hold values, which carry one shared citation, which
+ * are rank columns, and the display precision for each non-rank numeric column.
+ * Each answer needs the whole column, which a single cell cannot see.
  */
 export function analyzeMarkdownTable(
   node: MarkdownNode | undefined,
@@ -150,7 +154,10 @@ export function analyzeMarkdownTable(
   const numericColumns = new Set<number>();
   const hoistedCitations = new Map<number, number[]>();
   const rankColumns = new Set<number>();
-  if (!node) return { numericColumns, hoistedCitations, rankColumns };
+  const columnPrecision = new Map<number, ColumnNumericPrecision>();
+  if (!node) {
+    return { numericColumns, hoistedCitations, rankColumns, columnPrecision };
+  }
 
   for (const row of rowsOf(node, 'thead')) {
     row.forEach((cell, column) => {
@@ -163,7 +170,7 @@ export function analyzeMarkdownTable(
 
   const bodyRows = rowsOf(node, 'tbody');
   if (bodyRows.length === 0) {
-    return { numericColumns, hoistedCitations, rankColumns };
+    return { numericColumns, hoistedCitations, rankColumns, columnPrecision };
   }
   const columnCount = Math.max(...bodyRows.map((row) => row.length));
 
@@ -199,8 +206,11 @@ export function analyzeMarkdownTable(
       numeric.length + undecided.length === values.length
     ) {
       numericColumns.add(column);
+      if (!rankColumns.has(column)) {
+        columnPrecision.set(column, computeColumnNumericPrecision(numeric));
+      }
     }
   }
 
-  return { numericColumns, hoistedCitations, rankColumns };
+  return { numericColumns, hoistedCitations, rankColumns, columnPrecision };
 }

@@ -375,19 +375,21 @@ def test_format_results_for_prompt_omits_sources_and_missing_notes() -> None:
     assert AnalysisDigest.from_results(()).format_results_for_prompt() == ""
 
 
-def test_format_for_prompt_rounds_figures_to_display_precision() -> None:
-    # Test: Float rounding in `format_for_prompt()` versus full precision in
+def test_format_for_prompt_preserves_precision_and_cleans_float_noise() -> None:
+    # Test: Float normalization in `format_for_prompt()` versus raw floats in
     #   `to_dict()`.
-    # Situation: A digest is built from a time-series result whose metrics
-    #   include a float with a binary rounding artifact, a multi-decimal
-    #   percentage, a rate between 0 and 1, a whole-number float below
-    #   `1e15`, a float above `1e15`, and nested containers, and from a
-    #   ranking result whose entry carries a boolean and a nested float.
-    # Expectation: `format_for_prompt()` rounds floats >= 1 to 2 decimals,
-    #   floats in `(0, 1)` to 3 significant digits, and whole-number floats
-    #   below `1e15` to integers while preserving `1e+21`, booleans, and
-    #   strings, whereas `to_dict()` preserves exact floating-point values.
-    # The field values exercise rounding and are not mutually consistent.
+    # Situation: A digest is built from time-series and ranking results whose
+    #   metrics cover sub-1 values vulnerable to double rounding, a long
+    #   decimal above 1, IEEE-754 binary noise, whole-number floats below
+    #   `1e15` (including a 15-digit integer), negative zero, a non-integer
+    #   float at or above `1e9`, and a float above `1e15`.
+    # Expectation: `format_for_prompt()` preserves precision without rounding
+    #   to 2 decimals or 3 significant digits, strips floating-point noise,
+    #   converts whole-number floats below `1e15` to integers without
+    #   truncating digits, turns `-0.0` into `0`, leaves non-integer floats
+    #   >= `1e9` untruncated, and preserves `1e+21`, booleans, and strings,
+    #   whereas `to_dict()` preserves raw floating-point values.
+    # The field values exercise normalization and are not mutually consistent.
     summary = PlaceSeriesSummary(
         place_dcid="a",
         place_name="Alpha",
@@ -402,14 +404,33 @@ def test_format_for_prompt_rounds_figures_to_display_precision() -> None:
         max_value=1e21,
         local_extrema=(),
         absolute_change=1.6000000000000014,
-        percent_change=45.68175136297,
+        percent_change=84.0412195122,
+        cagr=-0.0,
+        max_period_increase=None,
+        max_period_decrease=None,
+    )
+    precision_summary = PlaceSeriesSummary(
+        place_dcid="b",
+        place_name="Beta",
+        point_count=2,
+        start_date="2020",
+        start_value=0.3847712972,
+        end_date="2021",
+        end_value=123456789012345.0,
+        min_date="2020",
+        min_value=0.87489,
+        max_date="2021",
+        max_value=0.87454,
+        local_extrema=(),
+        absolute_change=12_345_678_901_234.5,
+        percent_change=33.333333333333336,
         cagr=0.5,
         max_period_increase=None,
         max_period_decrease=None,
     )
     metrics = TimeseriesMetrics(
-        place_count=1,
-        series=(summary,),
+        place_count=2,
+        series=(summary, precision_summary),
         missing_places=(),
         cross_place_comparison=None,
     )
@@ -430,18 +451,24 @@ def test_format_for_prompt_rounds_figures_to_display_precision() -> None:
     text = digest.format_for_prompt()
 
     assert (
-        '  metrics: {"place_count":1,"series":[{"place_dcid":"a",'
+        '  metrics: {"place_count":2,"series":[{"place_dcid":"a",'
         '"place_name":"Alpha","point_count":2,"start_date":"2020",'
-        '"start_value":0.0282,"end_date":"2021","end_value":30188424,'
+        '"start_value":0.0281818535184,"end_date":"2021","end_value":30188424,'
         '"min_date":"2020","min_value":-25,"max_date":"2021",'
         '"max_value":1e+21,"local_extrema":[],"absolute_change":1.6,'
-        '"percent_change":45.68,"cagr":0.5,"max_period_increase":null,'
-        '"max_period_decrease":null}],"missing_places":[],'
-        '"cross_place_comparison":null}'
+        '"percent_change":84.0412195122,"cagr":0,"max_period_increase":null,'
+        '"max_period_decrease":null},{"place_dcid":"b","place_name":"Beta",'
+        '"point_count":2,"start_date":"2020","start_value":0.3847712972,'
+        '"end_date":"2021","end_value":123456789012345,"min_date":"2020",'
+        '"min_value":0.87489,"max_date":"2021","max_value":0.87454,'
+        '"local_extrema":[],"absolute_change":12345678901234.5,'
+        '"percent_change":33.3333333333,"cagr":0.5,'
+        '"max_period_increase":null,"max_period_decrease":null}],'
+        '"missing_places":[],"cross_place_comparison":null}'
     ) in text
     assert (
         '"top_n":[{"rank":1,"is_tied":true,"place_dcid":"a","place_name":"A",'
-        '"value":2.35,"percentile":0.5}]'
+        '"value":2.345678,"percentile":0.5}]'
     ) in text
     serialized = digest.to_dict()
     results_list = serialized["results"]

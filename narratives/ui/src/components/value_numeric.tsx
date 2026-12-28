@@ -19,12 +19,28 @@
  * on hover.
  */
 
-import type { ReactNode } from 'react';
+import { createContext, type ReactNode, useContext } from 'react';
 import { Tooltip } from '@/src/components/tooltip';
 import {
+  type ColumnNumericPrecision,
   type FormattedNumber,
   splitFormattedNumbers,
 } from '@/src/utils/format_number';
+
+const NumericPrecisionContext = createContext<
+  ColumnNumericPrecision | undefined
+>(undefined);
+
+/**
+ * Supplies per-column decimal precision to numeric values rendered beneath it,
+ * including values nested inside `strong`, `em`, or `StreamSpan`.
+ */
+export const NumericPrecisionProvider = NumericPrecisionContext.Provider;
+
+/** Returns the active table-column numeric precision, if inside a numeric cell. */
+export function useNumericPrecision(): ColumnNumericPrecision | undefined {
+  return useContext(NumericPrecisionContext);
+}
 
 /**
  * A number the renderer shortened, with the original on hover.
@@ -62,10 +78,17 @@ export function NumericValue({ value }: { value: FormattedNumber }) {
  *
  * `keyPrefix` separates one run from the next: a caller splits a paragraph on
  * its citation markers, so the runs become siblings in one array and would
- * otherwise reuse each other's keys.
+ * otherwise reuse each other's keys. When `columnPrecision` is supplied,
+ * uncompacted values with fewer decimals than the column pad as plain text
+ * without tooltips, and compacted values pad fractional digits to the column's
+ * compacted precision.
  */
-export function renderNumbers(text: string, keyPrefix = 'n'): ReactNode[] {
-  const segments = splitFormattedNumbers(text);
+export function renderNumbers(
+  text: string,
+  keyPrefix = 'n',
+  columnPrecision?: ColumnNumericPrecision,
+): ReactNode[] {
+  const segments = splitFormattedNumbers(text, columnPrecision);
   if (segments.length === 1 && typeof segments[0] === 'string') {
     return [segments[0]];
   }

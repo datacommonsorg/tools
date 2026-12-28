@@ -21,12 +21,16 @@
 import { createContext, type ReactNode, useContext } from 'react';
 import { Link } from '@/src/components/link';
 import { Tooltip } from '@/src/components/tooltip';
-import { renderNumbers } from '@/src/components/value_numeric';
+import {
+  renderNumbers,
+  useNumericPrecision,
+} from '@/src/components/value_numeric';
 import type { ProvenanceItem } from '@/src/hooks/use_sse_chat';
 import {
   createCitationMarkerPattern,
   parseCitationNumbers,
 } from '@/src/utils/citation_marker';
+import type { ColumnNumericPrecision } from '@/src/utils/format_number';
 
 /**
  * Small inline pill that renders [N] inside the markdown body as a
@@ -214,22 +218,26 @@ function ChildWithCitations({
   sources?: ProvenanceItem[];
 }) {
   const hidden = useContext(HideCitationsContext);
+  const columnPrecision = useNumericPrecision();
   if (typeof children !== 'string') {
     return <>{children}</>;
   }
-  return <>{splitWithCitations(children, sources, hidden)}</>;
+  return <>{splitWithCitations(children, sources, hidden, columnPrecision)}</>;
 }
 
 /**
  * Splits a string into a mixed array of text fragments, shortened numbers, and
  * CitationChip elements, rendering one chip per number in each marker so a
  * composite `[1, 2]` links to both of its sources. Handles multiple adjacent
- * citations like `[1] [2]` or `[1][2]`.
+ * citations like `[1] [2]` or `[1][2]`. When `columnPrecision` is provided,
+ * forwards it to {@link renderNumbers} so numeric table cells align uniformly
+ * without adding tooltips to padded-only values.
  */
 export function splitWithCitations(
   s: string,
   sources?: ProvenanceItem[],
   hideCitations = false,
+  columnPrecision?: ColumnNumericPrecision,
 ): ReactNode[] {
   const pattern = createCitationMarkerPattern();
   const out: ReactNode[] = [];
@@ -237,7 +245,13 @@ export function splitWithCitations(
   let i = 0;
   for (const match of s.matchAll(pattern)) {
     if (match.index > last) {
-      out.push(...renderNumbers(s.slice(last, match.index), `n${last}`));
+      out.push(
+        ...renderNumbers(
+          s.slice(last, match.index),
+          `n${last}`,
+          columnPrecision,
+        ),
+      );
     }
     if (!hideCitations) {
       parseCitationNumbers(match[1]).forEach((n, position) => {
@@ -249,7 +263,9 @@ export function splitWithCitations(
     }
     last = match.index + match[0].length;
   }
-  if (last < s.length) out.push(...renderNumbers(s.slice(last), `n${last}`));
+  if (last < s.length) {
+    out.push(...renderNumbers(s.slice(last), `n${last}`, columnPrecision));
+  }
   // Nothing came out because there was nothing in: either an empty string, or
   // -- when the markers are being hidden -- a cell that held only a marker.
   if (out.length > 0) return out;

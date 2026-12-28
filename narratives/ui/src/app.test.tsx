@@ -41,7 +41,10 @@ import {
   DEFAULT_INSTANCE_CONFIG,
   resetInstanceConfigForTests,
 } from '@/src/config/instance_config';
-import { resetRuntimeConfigForTests } from '@/src/config/runtime_config';
+import {
+  DEFAULT_UNAVAILABLE_TITLE,
+  resetRuntimeConfigForTests,
+} from '@/src/config/runtime_config';
 import type {
   GrecaptchaEnterprise,
   GrecaptchaRenderParameters,
@@ -215,7 +218,9 @@ describe('App with chat disabled', () => {
     window.location.hash = hash;
     render(<App />);
     expect(
-      within(screen.getByRole('note')).getByText(UNAVAILABLE_MESSAGE),
+      within(
+        screen.getByRole('region', { name: DEFAULT_UNAVAILABLE_TITLE }),
+      ).getByText(UNAVAILABLE_MESSAGE),
     ).toBeTruthy();
     expect(screen.getByRole('main').parentElement?.hasAttribute('inert')).toBe(
       true,
@@ -240,7 +245,9 @@ describe('App with chat disabled', () => {
 
     goTo('#/metrics');
     expect(screen.getByRole('heading', { name: 'Key Metrics' })).toBeTruthy();
-    expect(screen.queryByRole('note')).toBeNull();
+    expect(
+      screen.queryByRole('region', { name: DEFAULT_UNAVAILABLE_TITLE }),
+    ).toBeNull();
     expect(screen.getByRole('main').parentElement?.hasAttribute('inert')).toBe(
       false,
     );
@@ -248,7 +255,9 @@ describe('App with chat disabled', () => {
     mainScrollTo.mockClear();
     goTo('#/agent');
     expect(
-      within(screen.getByRole('note')).getByText(UNAVAILABLE_MESSAGE),
+      within(
+        screen.getByRole('region', { name: DEFAULT_UNAVAILABLE_TITLE }),
+      ).getByText(UNAVAILABLE_MESSAGE),
     ).toBeTruthy();
     expect(screen.getByRole('main').parentElement?.hasAttribute('inert')).toBe(
       true,

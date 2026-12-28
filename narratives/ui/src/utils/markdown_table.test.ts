@@ -346,6 +346,7 @@ describe('analyzeMarkdownTable', () => {
     );
     expect(empty.numericColumns.size).toBe(0);
     expect(empty.hoistedCitations.size).toBe(0);
+    expect(empty.columnPrecision.size).toBe(0);
   });
 
   it('says nothing when there is no table at all', () => {
@@ -355,5 +356,80 @@ describe('analyzeMarkdownTable', () => {
     const empty = analyzeMarkdownTable(undefined);
     expect(empty.numericColumns.size).toBe(0);
     expect(empty.hoistedCitations.size).toBe(0);
+    expect(empty.columnPrecision.size).toBe(0);
+  });
+
+  it('computes per-column precision for numeric columns and excludes non-value columns', () => {
+    // Test: Column precision across mixed-decimal, integer, 1-decimal,
+    //   compacted, rank, year, and text columns with placeholders.
+    // Situation: A ranking table with a Rank column, text column, year column,
+    //   mixed-decimal column with "N/A" and citations, integer column,
+    //   1-decimal column, and compacted column.
+    // Expectation: Non-rank numeric columns receive their computed
+    //   `ColumnNumericPrecision`; rank, text, and year columns are absent from
+    //   `columnPrecision`.
+    const table = el('table', [
+      el('thead', [
+        el('tr', [
+          cell('th', 'Rank'),
+          cell('th', 'State'),
+          cell('th', 'Year'),
+          cell('th', 'Mixed'),
+          cell('th', 'Income'),
+          cell('th', 'Rate'),
+          cell('th', 'Population'),
+        ]),
+      ]),
+      el('tbody', [
+        el('tr', [
+          cell('td', '1'),
+          cell('td', 'Utah'),
+          cell('td', '2023'),
+          cell('td', '16.39 [1]'),
+          cell('td', '93,658'),
+          cell('td', '5.6'),
+          cell('td', '1,234,567'),
+        ]),
+        el('tr', [
+          cell('td', '2'),
+          cell('td', 'Ohio'),
+          cell('td', '2022'),
+          cell('td', '8.2 [1]'),
+          cell('td', '89,212'),
+          cell('td', '5'),
+          cell('td', '2,500,000'),
+        ]),
+        el('tr', [
+          cell('td', '3'),
+          cell('td', 'Maine'),
+          cell('td', '2021'),
+          cell('td', 'N/A'),
+          cell('td', '75,100'),
+          cell('td', '5.4'),
+          cell('td', '1,000,000'),
+        ]),
+      ]),
+    ]);
+    const { columnPrecision } = analyzeMarkdownTable(table);
+
+    expect(columnPrecision.has(0)).toBe(false);
+    expect(columnPrecision.has(1)).toBe(false);
+    expect(columnPrecision.has(2)).toBe(false);
+    expect(columnPrecision.get(3)).toEqual({
+      decimals: 2,
+      compactedDecimals: 0,
+    });
+    expect(columnPrecision.get(4)).toEqual({
+      decimals: 0,
+      compactedDecimals: 0,
+    });
+    expect(columnPrecision.get(5)).toEqual({
+      decimals: 1,
+      compactedDecimals: 0,
+    });
+    expect(columnPrecision.get(6)).toEqual({
+      decimals: 0,
+      compactedDecimals: 2,
+    });
   });
 });

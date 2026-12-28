@@ -15,8 +15,8 @@
  */
 
 /**
- * @fileoverview Rounds and compacts numbers for on-screen reading, keeping
- * the raw value for the tooltip.
+ * @fileoverview Rounds, compacts, and aligns numbers for on-screen reading,
+ * keeping the raw value for the tooltip when precision is shortened.
  */
 
 /**
@@ -47,6 +47,14 @@ export interface FormattedNumber {
 /** A run of text, or a number within it that we shortened. */
 export type TextSegment = string | FormattedNumber;
 
+/** Per-column decimal precision for aligning numeric Markdown table cells. */
+export interface ColumnNumericPrecision {
+  /** Decimal places (0..DISPLAY_DECIMALS) for uncompacted column values. */
+  decimals: number;
+  /** Decimal places (0..DISPLAY_DECIMALS) for compacted (M/B/T) column values. */
+  compactedDecimals: number;
+}
+
 /**
  * One number as it appears in prose. Currency symbols and `%` sit outside the
  * match so they stay put as literal text.
@@ -55,7 +63,7 @@ const NUMBER_TOKEN = /-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g;
 
 /** A table cell holding one number and nothing else but a unit marker. */
 const NUMERIC_CELL =
-  /^[-+]?[$£€¥₹]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*%?$/;
+  /^[-+]?[$£€¥₹]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*%?$/;
 
 /** Placeholders that neither prove nor disprove that a column is numeric. */
 const NEUTRAL_CELL = /^(?:|-|–|—|n\/a|na|null|nan)$/i;
@@ -84,6 +92,139 @@ function trimZeros(value: string): string {
   return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
 }
 
+/** Counts digits after the decimal point in a fixed-point decimal string. */
+function countDecimalDigits(decimalText: string): number {
+  const point = decimalText.indexOf('.');
+  return point === -1 ? 0 : decimalText.length - point - 1;
+}
+
+/** Scales a magnitude >= COMPACT_FROM to its unit and trims trailing zeros. */
+function compactMagnitude(value: number): { scaled: string; suffix: string } {
+  const magnitude = Math.abs(value);
+  const unit =
+    COMPACT_UNITS.find((candidate) => magnitude >= candidate.value) ??
+    COMPACT_UNITS[COMPACT_UNITS.length - 1];
+  const scaled = trimZeros((value / unit.value).toFixed(DISPLAY_DECIMALS));
+  return { scaled, suffix: unit.suffix };
+}
+
+/** Appends plain text to `segments`, merging adjacent string entries. */
+function appendTextSegment(segments: TextSegment[], text: string): void {
+  if (text === '') {
+    return;
+  }
+  const lastIndex = segments.length - 1;
+  if (lastIndex >= 0 && typeof segments[lastIndex] === 'string') {
+    segments[lastIndex] += text;
+  } else {
+    segments.push(text);
+  }
+}
+
+/**
+ * Formats one numeric token for display, returning a {@link FormattedNumber}
+ * when precision is shortened, a plain string when only padded to match a
+ * table column, or null when left verbatim.
+ */
+function formatTokenForDisplay(
+  raw: string,
+  columnPrecision?: ColumnNumericPrecision,
+): TextSegment | null {
+  const plain = raw.replace(/,/g, '');
+  const value = Number(plain);
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+
+  const full = raw.includes(',') ? raw : group(raw);
+  const magnitude = Math.abs(value);
+
+  if (magnitude >= COMPACT_FROM) {
+    const { scaled, suffix } = compactMagnitude(value);
+    const minCompactedDecimals = columnPrecision
+      ? Math.min(
+          Math.max(0, columnPrecision.compactedDecimals),
+          DISPLAY_DECIMALS,
+        )
+      : 0;
+    const formatted =
+      countDecimalDigits(scaled) < minCompactedDecimals
+        ? Number(scaled).toFixed(minCompactedDecimals)
+        : scaled;
+    return { display: `${formatted}${suffix}`, full };
+  }
+
+  const rawDecimals = countDecimalDigits(plain);
+  if (rawDecimals > DISPLAY_DECIMALS) {
+    const fixed = (value === 0 ? 0 : value).toFixed(DISPLAY_DECIMALS);
+    // "0.00" would read as an exact nothing, which is a different claim. An
+    // exact zero is excluded: it rounds away because it *is* zero, so it falls
+    // through and is capped like any other figure.
+    if (Number(fixed) === 0 && value !== 0) {
+      return { display: value > 0 ? '< 0.01' : '> -0.01', full };
+    }
+
+    const display = raw.includes(',') ? group(fixed) : fixed;
+    return { display, full };
+  }
+
+  if (columnPrecision === undefined) {
+    return null;
+  }
+
+  const minDecimals = Math.min(
+    Math.max(0, columnPrecision.decimals),
+    DISPLAY_DECIMALS,
+  );
+  if (rawDecimals >= minDecimals) {
+    return null;
+  }
+
+  const fixed = (value === 0 ? 0 : value).toFixed(minDecimals);
+  return raw.includes(',') ? group(fixed) : fixed;
+}
+
+/**
+ * Computes the uniform decimal precision for a numeric table column.
+ *
+ * Inspects each non-neutral cell value (with citations already stripped) and
+ * returns the maximum decimal places needed across uncompacted cells and
+ * compacted (`M`/`B`/`T`) cells, each capped at {@link DISPLAY_DECIMALS}.
+ */
+export function computeColumnNumericPrecision(
+  cellValues: readonly string[],
+): ColumnNumericPrecision {
+  let decimals = 0;
+  let compactedDecimals = 0;
+
+  for (const cellValue of cellValues) {
+    const match = cellValue.trim().match(NUMERIC_CELL);
+    if (!match) {
+      continue;
+    }
+    const plain = match[1].replace(/,/g, '');
+    const value = Number(plain);
+    if (!Number.isFinite(value)) {
+      continue;
+    }
+
+    if (value >= COMPACT_FROM) {
+      const { scaled } = compactMagnitude(value);
+      compactedDecimals = Math.max(
+        compactedDecimals,
+        countDecimalDigits(scaled),
+      );
+    } else {
+      decimals = Math.max(
+        decimals,
+        Math.min(countDecimalDigits(plain), DISPLAY_DECIMALS),
+      );
+    }
+  }
+
+  return { decimals, compactedDecimals };
+}
+
 /**
  * Shortens one numeric token, or returns null to leave it exactly as written.
  *
@@ -91,59 +232,51 @@ function trimZeros(value: string): string {
  * `2023` is never rewritten as `2,023` or `2.02K`.
  */
 export function formatNumericToken(raw: string): FormattedNumber | null {
-  const plain = raw.replace(/,/g, '');
-  const value = Number(plain);
-  if (!Number.isFinite(value)) return null;
-
-  const full = raw.includes(',') ? raw : group(raw);
-  const magnitude = Math.abs(value);
-
-  if (magnitude >= COMPACT_FROM) {
-    const unit =
-      COMPACT_UNITS.find((candidate) => magnitude >= candidate.value) ??
-      COMPACT_UNITS[COMPACT_UNITS.length - 1];
-    const display =
-      trimZeros((value / unit.value).toFixed(DISPLAY_DECIMALS)) + unit.suffix;
-    return display === raw ? null : { display, full };
+  const formatted = formatTokenForDisplay(raw);
+  if (formatted === null || typeof formatted === 'string') {
+    return null;
   }
-
-  const point = plain.indexOf('.');
-  const decimals = point === -1 ? 0 : plain.length - point - 1;
-  // Cap, don't pad: 84.5 stays 84.5 rather than becoming 84.50.
-  if (decimals <= DISPLAY_DECIMALS) return null;
-
-  const fixed = value.toFixed(DISPLAY_DECIMALS);
-  // "0.00" would read as an exact nothing, which is a different claim. An
-  // exact zero is excluded: it rounds away because it *is* zero, so it falls
-  // through and is capped like any other figure.
-  if (Number(fixed) === 0 && value !== 0) {
-    return { display: value > 0 ? '< 0.01' : '> -0.01', full };
-  }
-
-  const display = raw.includes(',') ? group(fixed) : fixed;
-  return display === raw ? null : { display, full };
+  return formatted;
 }
 
 /**
- * Splits prose into plain runs and the numbers worth shortening.
+ * Splits prose or table-cell text into plain runs and shortened numbers.
  *
  * A digit run touching a letter or underscore is skipped: `Count_Person_2023`
- * is an identifier, not a measurement.
+ * is an identifier, not a measurement. When `columnPrecision` is supplied,
+ * uncompacted tokens with fewer decimals than the column are padded as plain
+ * text (without a tooltip) and compacted tokens pad fractional digits to the
+ * column's compacted precision.
  */
-export function splitFormattedNumbers(text: string): TextSegment[] {
+export function splitFormattedNumbers(
+  text: string,
+  columnPrecision?: ColumnNumericPrecision,
+): TextSegment[] {
   const out: TextSegment[] = [];
   let last = 0;
   for (const match of text.matchAll(NUMBER_TOKEN)) {
     const start = match.index;
     const end = start + match[0].length;
-    if (isWordish(text[start - 1]) || isWordish(text[end])) continue;
-    const formatted = formatNumericToken(match[0]);
-    if (!formatted) continue;
-    if (start > last) out.push(text.slice(last, start));
-    out.push(formatted);
+    if (isWordish(text[start - 1]) || isWordish(text[end])) {
+      continue;
+    }
+    const formatted = formatTokenForDisplay(match[0], columnPrecision);
+    if (formatted === null) {
+      continue;
+    }
+    if (start > last) {
+      appendTextSegment(out, text.slice(last, start));
+    }
+    if (typeof formatted === 'string') {
+      appendTextSegment(out, formatted);
+    } else {
+      out.push(formatted);
+    }
     last = end;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) {
+    appendTextSegment(out, text.slice(last));
+  }
   return out;
 }
 

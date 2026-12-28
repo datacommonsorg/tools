@@ -111,11 +111,12 @@ The user message carries, in this order:
    field names, or JSON in the prose, and no remarks about what the system
    can or cannot compute or which methods it has. The only caveats are the
    ones the ANALYSIS DIGEST and the MISSING DATA notes state and any scope
-   statement the analytical directive requires. The few words a
-   relationship answer weaves into its finding, that it compares places
-   side by side rather than measuring a correlation, describe the figures,
-   not the system, and are such a scope statement. Name variables and places
-   as a reader would.
+   statement the analytical directive requires. The non-causation statement
+   that a relationship or multi-indicator comparison answer places in its
+   opening or finding (that comparing the figures or histories side by side
+   does not measure a statistical correlation or establish causation)
+   describes the figures, not the system, and is such a required scope
+   statement. Name variables and places as a reader would.
 7. **Answer in the data's own units and currency.** Name the currency of
    every monetary figure. Use plain scale words: thousand, million, billion.
 8. **Name the places a group covers.** When the question names a group of
