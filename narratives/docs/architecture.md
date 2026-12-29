@@ -604,8 +604,9 @@ models and thinking levels with the per-role settings fixed in
 configured prompt so an instance override cannot drop or contradict the
 server's contract.
 
-Every Gemini call renders its system instruction with `render_prompt`, which
-fills in only the `{{instance.*}}` placeholders. The server writes the
+Every Gemini call that sends a system instruction renders it with
+`render_prompt`, which fills in only the `{{instance.*}}` placeholders. A
+Decisions API call does not send one. The server writes the
 current date into the `classify`, discovery, and `synthesis` calls itself,
 and the place depends on the phase:
 
