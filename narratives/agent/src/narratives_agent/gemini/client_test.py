@@ -423,7 +423,7 @@ async def test_a_missing_api_key_fails_without_sending_a_request(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("location_env", "expected_location"),
-    [("", "us-central1"), ("europe-west4", "europe-west4")],
+    [("", "global"), ("europe-west4", "europe-west4")],
 )
 async def test_vertex_ai_mode_builds_an_adc_client_for_the_project(
     gemini: _FakeGemini,
@@ -436,7 +436,7 @@ async def test_vertex_ai_mode_builds_an_adc_client_for_the_project(
     #   is set to a project ID, and GOOGLE_CLOUD_LOCATION is either unset or
     #   set to a region.
     # Expectation: The client is built for Vertex AI with that project and
-    #   the configured location, defaulting to us-central1, and no API key is
+    #   the configured location, defaulting to global, and no API key is
     #   resolved.
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "dc-narratives")
@@ -2879,16 +2879,17 @@ async def test_decisions_on_vertex_ai_uses_v1beta1_project_location_path(
 ) -> None:
     # Test: Vertex AI routing and payload serialization in
     #   `async_gemini_decisions`.
-    # Situation: Vertex AI mode is enabled for project `dc-narratives` and
-    #   location `global`, and the mock transport returns choice and noul
-    #   answers with usage metadata.
-    # Expectation: The request hits Vertex AI's `v1beta1` project/location
-    #   `/decisions` URL (omitting `api_version`), sends both serialized
-    #   questions, parses `ChoiceAnswer` and `NoulAnswer`, and records token
-    #   usage with `total_output_tokens=0` and `traffic_type=None`.
+    # Situation: Vertex AI mode is enabled for project `dc-narratives` with
+    #   `GOOGLE_CLOUD_LOCATION` unset, and the mock transport returns choice
+    #   and noul answers with usage metadata.
+    # Expectation: The request hits the `v1beta1` project/location
+    #   `/decisions` URL of the default `global` location (omitting
+    #   `api_version`) with the ADC bearer token, sends the bare model ID and
+    #   both serialized questions, parses `ChoiceAnswer` and `NoulAnswer`,
+    #   and records token usage with `total_output_tokens=0` and
+    #   `traffic_type=None`.
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "dc-narratives")
-    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
     monkeypatch.setattr(
         google.auth,
         "default",
@@ -2905,10 +2906,13 @@ async def test_decisions_on_vertex_ai_uses_v1beta1_project_location_path(
         token_role=GeminiRole.CLASSIFY,
     )
 
+    request = gemini.sent[0]
+    assert request.url.host == "aiplatform.googleapis.com"
     assert (
-        gemini.sent[0].url.path
+        request.url.path
         == "/v1beta1/projects/dc-narratives/locations/global/decisions"
     )
+    assert request.headers["authorization"] == "Bearer fake-vertex-token"
     body = gemini.body()
     assert body["model"] == _DECISION_MODEL
     assert body["input"] == "What is the population of France?"
