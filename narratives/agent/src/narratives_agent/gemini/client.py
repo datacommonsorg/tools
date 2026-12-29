@@ -184,8 +184,8 @@ _REQUEST_TIMEOUT_MS = 300_000  # 5 minutes
 # so no connection is discarded under load.
 _CONNECTION_LIMITS = httpx.Limits(max_keepalive_connections=64)
 
-# Maximum characters of an upstream error body included in the raised error's
-# message and the log message.
+# Maximum characters of a failure description, which can quote an upstream
+# error body, in the raised error's message and the log message.
 _ERROR_BODY_LENGTH = 500
 
 # Maximum characters of an unrecognized Decisions API `block_reason` written
@@ -433,9 +433,7 @@ def _describe_error(error: Exception) -> str:
             return "Rate limited (429)"
         if _HTTP_SERVER_ERROR_MIN <= code < _HTTP_SERVER_ERROR_MAX:
             return f"Server error ({code})"
-        # Redact before truncating: a cut through the middle of an echoed
-        # key would leave a partial key that no longer matches.
-        return f"HTTP {code}: {_redact(str(error))[:_ERROR_BODY_LENGTH]}"
+        return f"HTTP {code}: {error}"
     if _is_timeout_error(error):
         return "Request timeout"
     if isinstance(error, ValidationError):
@@ -456,10 +454,13 @@ def _report_failure(error: str, model: str) -> str:
     """Logs a failed Gemini call with credentials redacted.
 
     Returns:
-        The redacted message, which the caller raises as the message of its
-        `GeminiError`, so the log and the exception cannot diverge.
+        The redacted message, shortened to `_ERROR_BODY_LENGTH` characters,
+        which the caller raises as the message of its `GeminiError`, so the
+        log and the exception cannot diverge.
     """
-    redacted = _redact(error)
+    # Redact before truncating: a cut through the middle of an echoed key
+    # would leave a partial key that no longer matches.
+    redacted = _redact(error)[:_ERROR_BODY_LENGTH]
     logger.error("Gemini request to %s failed: %s", model, redacted)
     return redacted
 

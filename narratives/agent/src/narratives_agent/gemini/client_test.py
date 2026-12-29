@@ -3097,7 +3097,10 @@ async def test_decisions_non_json_200_is_retryable_without_http_status_prefix(
     #   so the SDK raises an error carrying `status_code=200`.
     # Expectation: `_extract_http_status_code` ignores sub-400 status codes,
     #   raising a retryable `GeminiError` rather than a permanent HTTP error.
-    gemini.respond(_answer(200, text="<html>gateway</html>"))
+    #   Its message quotes the body and is shortened to `_ERROR_BODY_LENGTH`
+    #   characters.
+    body = "gateway " * client._ERROR_BODY_LENGTH
+    gemini.respond(_answer(200, text=f"<html>{body}</html>"))
 
     with pytest.raises(client.GeminiError) as raised:
         await client.async_gemini_decisions(
@@ -3106,6 +3109,8 @@ async def test_decisions_non_json_200_is_retryable_without_http_status_prefix(
 
     assert raised.value.is_retryable is True
     assert not str(raised.value).startswith("HTTP 200:")
+    assert "gateway" in str(raised.value)
+    assert len(str(raised.value)) == client._ERROR_BODY_LENGTH
 
 
 @pytest.mark.asyncio
