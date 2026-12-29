@@ -333,8 +333,8 @@ grounding guidance rather than restating the citation or chart-block grammar.
 The admission phase at the start of every turn dispatches on
 `gemini.classify_model`:
 
-- When `gemini.classify_model` starts with `gemini-decision-` (after any
-  resource path prefix; default `gemini-decision-2`), the server calls the
+- When `gemini.classify_model` is a bare model ID that starts with
+  `gemini-decision-` (default `gemini-decision-2`), the server calls the
   Gemini Decisions API with four code-owned classification questions packaged
   in `workflows/contracts/classify_decisions.json` and does not read
   `classify.md`. Only when a serviceable query needs disambiguation does it
@@ -347,6 +347,31 @@ The admission phase at the start of every turn dispatches on
   before `classify.md` on every request, so an override in
   `config/prompts/classify.md` should not state the date, and the server does
   not append a code-owned contract after `classify.md`.
+
+Three constraints apply to the Decisions API path:
+
+- **Model name:** The Decisions API accepts a model only as a bare ID, and it
+  does not read a project or a location from the model name. When
+  `gemini.classify_model` names a decision model by a `models/` or Vertex AI
+  resource path, the server logs a warning and uses the default
+  `gemini-decision-2`. The other model keys, and a generative
+  `gemini.classify_model`, accept a resource path.
+- **Custom classify prompt:** When a `classify` prompt that differs from the
+  default is configured while `gemini.classify_model` is a decision model, the
+  server logs a warning at startup, because the Decisions API does not read
+  that prompt. To keep classifying with a custom prompt, set
+  `gemini.classify_model` to a generative model.
+- **Vertex AI location:** When the server calls Vertex AI
+  (`GOOGLE_GENAI_USE_VERTEXAI=true`), `GOOGLE_CLOUD_LOCATION` selects the
+  location and defaults to `global`. Vertex AI serves `gemini-decision-2` only
+  at the `global`, `us`, and `eu` locations. At a single-region location such
+  as `us-central1`, every Decisions API call fails with HTTP 403 and each turn
+  ends with `classifier_unavailable`. Set `GOOGLE_CLOUD_LOCATION` to one of
+  the three locations that serve the model. While `gemini-decision-2` is in
+  Preview, it
+  [does not include a data residency commitment](https://docs.cloud.google.com/gemini/platform/models/gemini/decision)
+  at the `us` and `eu` locations. A deployment that needs that commitment for
+  classification should use a generative classify model.
 
 Each LLM stage reads its own model key under `gemini` in `agent-config.json`:
 `gemini.classify_model` (default `gemini-decision-2`),
@@ -906,8 +931,9 @@ a turn has severity `ERROR` and one of two `outcome_reason` values:
   that Model Armor is available in that region.
 - `classifier_unavailable`: the `classify` Gemini call failed twice, Gemini
   rejected the request permanently (for example, an invalid API key or model
-  name), or the `classify` prompt is empty when `gemini.classify_model` uses
-  a generative model. The Gemini client logs the upstream error in a separate
+  name, or a Vertex AI location that does not serve the Decisions API model),
+  or the `classify` prompt is empty when `gemini.classify_model` uses a
+  generative model. The Gemini client logs the upstream error in a separate
   entry.
 
 Use this Cloud Logging filter to find these turns or to alert on them:
@@ -1326,7 +1352,11 @@ calls by the model and by the server, as `tool_call_count` in the record, and
 say which actor made a call. Gemini call spans exported by the `google-genai`
 instrumentation also pass through `gen_ai.usage.cache_read.input_tokens` and
 `gen_ai.usage.reasoning.output_tokens` alongside the other allowlisted `gen_ai`
-usage attributes. The span does not carry the turn ID. It shares a trace ID
+usage attributes. The instrumentation does not create a span for a Decisions
+API call, so a classify call on the Decisions API path has no `gen_ai.*`
+attributes. Its latency is in the `narratives.phase.classify` span, and its
+latency and token counts are in the `chat_turn` record. The span does not
+carry the turn ID. It shares a trace ID
 with the HTTP request span, and a load balancer log can hold that trace ID next
 to the client's address. With the turn ID on the span, someone could join a
 `chat_turn` record to a client address.

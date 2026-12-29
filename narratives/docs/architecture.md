@@ -197,7 +197,7 @@ Otherwise, the request runs through the agent loop in five steps:
    then screened against Google Cloud Model Armor (`model_armor.py`) before
    calling Gemini; a match ends the turn as `refused` with reason
    `safety_blocked`. The classify call dispatches on `gemini.classify_model`
-   (`gemini-decision-2` by default): when the model's final path segment starts
+   (`gemini-decision-2` by default): when the model is a bare ID that starts
    with `gemini-decision-`, the server evaluates four closed-set questions in
    parallel from the packaged `workflows/contracts/classify_decisions.json`
    contract through the Gemini Decisions API (using an unnamed off-domain

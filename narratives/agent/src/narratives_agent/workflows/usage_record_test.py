@@ -3769,15 +3769,15 @@ def _make_largest_turn(
     """Builds a failed turn that has every list of the record at its cap.
 
     The turn has a duration for every phase, a count for every tool name
-    with the actor `model` and for the two tools that the server also
-    calls, a token call for every discovery round and for each of the other
-    four roles, 20 cohort tables, 25 highlighted places with the longest
-    source literal, six scripts, six script steps that end in a refused
-    step, three rejected specifications, four charts that each list ten
-    variables and 25 places, twelve dropped chart blocks with the longest
-    kind and reason, and three follow-up questions. Every count and the
-    duration have nine digits. The script, the reasons, and the pattern are
-    the longest of their literals.
+    with the actor `model` and for the two tools that the server also calls,
+    a token call for every discovery round and for each of the classify,
+    synthesis, compaction, and follow-up roles, 20 cohort tables, 25
+    highlighted places with the longest source literal, six scripts, six
+    script steps that end in a refused step, three rejected specifications,
+    four charts that each list ten variables and 25 places, twelve dropped
+    chart blocks with the longest kind and reason, and three follow-up
+    questions. Every count and the duration have nine digits. The script,
+    the reasons, and the pattern are the longest of their literals.
 
     Args:
         monkeypatch: The fixture that sets the turn's duration.
