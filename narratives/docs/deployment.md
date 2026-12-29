@@ -1354,9 +1354,10 @@ instrumentation also pass through `gen_ai.usage.cache_read.input_tokens` and
 `gen_ai.usage.reasoning.output_tokens` alongside the other allowlisted `gen_ai`
 usage attributes. The instrumentation does not create a span for a Decisions
 API call, so a classify call on the Decisions API path has no `gen_ai.*`
-attributes. Its latency is in the `narratives.phase.classify` span, and its
-latency and token counts are in the `chat_turn` record. The span does not
-carry the turn ID. It shares a trace ID
+attributes. Its latency is included in the `narratives.phase.classify` span
+and in the `classify` entry of `phase_durations` in the `chat_turn` record,
+and its token counts are in `token_calls`. The turn span does not carry the
+turn ID. It shares a trace ID
 with the HTTP request span, and a load balancer log can hold that trace ID next
 to the client's address. With the turn ID on the span, someone could join a
 `chat_turn` record to a client address.

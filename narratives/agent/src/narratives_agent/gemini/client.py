@@ -211,7 +211,7 @@ class _ClientKey(NamedTuple):
     use_vertexai: bool
     # GCP project ID for Vertex AI calls; empty in API-key mode.
     project: str = ""
-    # GCP region for Vertex AI calls (for example, `"us-central1"`); empty in
+    # GCP location for Vertex AI calls (for example, `"global"`); empty in
     # API-key mode.
     location: str = ""
     # Resolved raw Gemini API key (already read from Secret Manager or
