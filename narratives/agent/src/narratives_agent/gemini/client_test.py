@@ -39,7 +39,7 @@ import google.auth.exceptions
 import httpx
 import pytest
 from google import genai
-from google.genai import types
+from google.genai import decisions, types
 from pydantic import BaseModel
 
 from narratives_agent.config_model import GeminiRole
@@ -3022,20 +3022,38 @@ async def test_decisions_safety_feedback_raises_blocked_and_records_usage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_reason", "logged_reason"),
+    [
+        pytest.param("other", "OTHER", id="other"),
+        pytest.param(
+            f"key={_FAKE_KEY} " + "z" * client._MAX_BLOCK_REASON_LENGTH,
+            ("KEY=[REDACTED] " + "Z" * client._MAX_BLOCK_REASON_LENGTH)[
+                : client._MAX_BLOCK_REASON_LENGTH
+            ],
+            id="echoed_key_over_length_limit",
+        ),
+    ],
+)
 async def test_decisions_other_feedback_logs_withheld_and_skips_empty_usage(
-    gemini: _FakeGemini, caplog: pytest.LogCaptureFixture
+    gemini: _FakeGemini,
+    caplog: pytest.LogCaptureFixture,
+    raw_reason: str,
+    logged_reason: str,
 ) -> None:
-    # Test: Handling of Decisions API `prompt_feedback.block_reason = "other"`
-    #   and a `usage` object with no reported counts.
-    # Situation: The Decisions API returns `block_reason: "other"` and
-    #   `usage: {}` with no answers.
+    # Test: Handling of a Decisions API `prompt_feedback.block_reason`
+    #   outside the refusal set and a `usage` object with no reported counts.
+    # Situation: The Decisions API returns `usage: {}`, no answers, and a
+    #   `block_reason` that is `"other"` or that echoes `key=<api_key>` and
+    #   is longer than `_MAX_BLOCK_REASON_LENGTH`.
     # Expectation: No `GeminiBlockedError` is raised, no token call is
-    #   recorded, one WARNING naming `OTHER` is logged, and an empty
-    #   `DecisionResponse` is returned.
+    #   recorded, one WARNING names the uppercase reason with the key
+    #   redacted and shortened to `_MAX_BLOCK_REASON_LENGTH` characters, and
+    #   an empty `DecisionResponse` is returned.
     gemini.respond(
         _answer(
             200,
-            json={"prompt_feedback": {"block_reason": "other"}, "usage": {}},
+            json={"prompt_feedback": {"block_reason": raw_reason}, "usage": {}},
         )
     )
     usage = TokenUsage()
@@ -3052,7 +3070,7 @@ async def test_decisions_other_feedback_logs_withheld_and_skips_empty_usage(
     assert result == DecisionResponse()
     assert usage.calls == []
     assert [record.levelno for record in caplog.records] == [logging.WARNING]
-    assert "blocked by OTHER" in caplog.text
+    assert f"blocked by {logged_reason}, outside" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -3199,8 +3217,16 @@ async def test_decisions_http_error_redacts_key_before_truncation(
             id="noul_out_of_range",
         ),
         pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": -0.1}}},
+            id="noul_negative",
+        ),
+        pytest.param(
             '{"answers": {"q": {"type": "noul", "noul": NaN}}}',
             id="noul_nan",
+        ),
+        pytest.param(
+            '{"answers": {"q": {"type": "noul", "noul": Infinity}}}',
+            id="noul_infinity",
         ),
         pytest.param(
             {"answers": {"q": {"type": "choice", "choice": 3}}},
@@ -3222,8 +3248,8 @@ async def test_decisions_invalid_response_payloads_raise_retryable_gemini_error(
     # Test: Boundary validation of Decisions API payloads under unvalidated
     #   SDK deserialization.
     # Situation: The Decisions API returns malformed root, usage,
-    #   prompt_feedback, or answer structures (including NaN and out-of-range
-    #   noul probabilities).
+    #   prompt_feedback, or answer structures (including NaN, infinite, and
+    #   out-of-range noul probabilities).
     # Expectation: Raises a retryable `GeminiError` naming an invalid decision
     #   response rather than leaking `AttributeError`, `TypeError`, or invalid
     #   values.
@@ -3249,6 +3275,64 @@ async def test_decisions_invalid_response_payloads_raise_retryable_gemini_error(
 
     assert raised.value.is_retryable is True
     assert "Invalid decision response" in str(raised.value)
+
+
+def test_decision_response_rejects_booleans_in_place_of_numbers() -> None:
+    # Test: Rejection of a boolean where a Decisions API response holds a
+    #   number.
+    # Situation: The SDK converts a JSON `true` to `1.0` or `1` while it
+    #   deserializes a reply, so the responses are built directly to hold
+    #   `True` as a `noul` probability and as a usage count.
+    # Expectation: `_normalize_decision_response` and
+    #   `_extract_decision_call_usage` each raise `ValueError`.
+    answer = decisions.NoulAnswer.model_construct(type="noul", noul=True)
+    answered = decisions.CreateDecisionResponse.model_construct(
+        answers={"q": answer}
+    )
+    with pytest.raises(ValueError, match="noul must be a finite probability"):
+        client._normalize_decision_response(answered)
+
+    counted = decisions.CreateDecisionResponse.model_validate(
+        {"usage": {"total_input_tokens": 1}}
+    )
+    assert counted.usage is not None
+    counted.usage.total_input_tokens = True
+    with pytest.raises(ValueError, match="usage counts must be integers"):
+        client._extract_decision_call_usage(counted)
+
+
+@pytest.mark.asyncio
+async def test_decisions_invalid_answers_still_record_reported_usage(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Token accounting for a Decisions API reply whose answers fail
+    #   validation.
+    # Situation: The reply reports token usage alongside an out-of-range
+    #   `noul` probability.
+    # Expectation: A retryable `GeminiError` is raised, and the call's token
+    #   usage is recorded.
+    gemini.respond(
+        _answer(
+            200,
+            json={
+                "answers": {"q": {"type": "noul", "noul": 1.5}},
+                "usage": _DECISION_USAGE,
+            },
+        )
+    )
+    usage = TokenUsage()
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input",
+            _DECISION_QUESTIONS,
+            _DECISION_MODEL,
+            token_usage=usage,
+            token_role=GeminiRole.CLASSIFY,
+        )
+
+    assert raised.value.is_retryable is True
+    assert usage.total_token_count == 120
 
 
 @pytest.mark.asyncio
