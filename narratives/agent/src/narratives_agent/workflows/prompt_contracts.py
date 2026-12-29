@@ -26,11 +26,10 @@ from collections.abc import Mapping
 from functools import cache
 from importlib.resources import files
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
 from narratives_agent.config import strip_prompt_comments
 from narratives_agent.gemini.schemas import QueryClassification
-from narratives_agent.json_value import JsonObject
 from narratives_agent.workflows.pattern_guidance import append_pattern_guidance
 
 __all__ = [
@@ -106,10 +105,16 @@ def load_decision_questions_raw() -> str:
 
 
 @cache
-def load_decision_questions() -> Mapping[str, JsonObject]:
-    """Returns the packaged Stage 0 Decisions API question payloads."""
-    data: dict[str, JsonObject] = json.loads(load_decision_questions_raw())
-    return MappingProxyType(data)
+def load_decision_questions() -> Mapping[str, Any]:
+    """Returns the packaged Stage 0 Decisions API question payloads.
+
+    The mapping and every object nested in it are read-only, because one
+    cached instance serves every turn.
+    """
+    questions: Mapping[str, Any] = json.loads(
+        load_decision_questions_raw(), object_hook=MappingProxyType
+    )
+    return questions
 
 
 def compose_system_instruction(

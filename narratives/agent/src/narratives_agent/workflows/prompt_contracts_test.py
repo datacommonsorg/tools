@@ -1985,11 +1985,14 @@ def test_empty_decision_contract_raises_and_loaded_mapping_is_read_only(
     #   view returned by `load_decision_questions`.
     # Situation: `classify_decisions.json` is first loaded normally, then
     #   pointed at a whitespace-only file.
-    # Expectation: The loaded mapping rejects item mutation, and an empty
-    #   file raises `RuntimeError` naming `classify_decisions.json`.
+    # Expectation: The loaded mapping, a question in it, and that question's
+    #   criteria each reject item assignment, and an empty file raises
+    #   `RuntimeError` naming `classify_decisions.json`.
     questions: Any = prompt_contracts.load_decision_questions()
-    with pytest.raises(TypeError):
-        questions["extra"] = {}
+    admission = questions["admission"]
+    for mapping in (questions, admission, admission["criteria"]):
+        with pytest.raises(TypeError):
+            mapping["extra"] = "value"
 
     (tmp_path / "classify_decisions.json").write_text("  \n ", encoding="utf-8")
     prompt_contracts.load_decision_questions.cache_clear()
