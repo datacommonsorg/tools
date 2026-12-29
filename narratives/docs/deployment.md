@@ -352,10 +352,10 @@ Three constraints apply to the Decisions API path:
 
 - **Model name:** The Decisions API accepts a model only as a bare ID, and it
   does not read a project or a location from the model name. When
-  `gemini.classify_model` names a decision model by a `models/` or Vertex AI
-  resource path, the server logs a warning and uses the default
-  `gemini-decision-2`. The other model keys, and a generative
-  `gemini.classify_model`, accept a resource path.
+  `gemini.classify_model` holds a decision model name with a path before or
+  after it, such as a `models/` or Vertex AI resource path, the server logs a
+  warning and uses the default `gemini-decision-2`. The other model keys, and
+  a generative `gemini.classify_model`, accept a resource path.
 - **Custom classify prompt:** When a `classify` prompt that differs from the
   default is configured while `gemini.classify_model` is a decision model, the
   server logs a warning at startup, because the Decisions API does not read

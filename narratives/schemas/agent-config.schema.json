@@ -22,10 +22,10 @@
           "default": "https://generativelanguage.googleapis.com/v1beta/models"
         },
         "classify_model": {
-          "description": "Model used for the classify phase. When the model name starts with 'gemini-decision-', classification uses the Gemini Decisions API, which accepts only a bare model ID, so a resource path that names a decision model is not allowed. Otherwise classification uses structured JSON generation, running at minimal thinking for prefixes in _MINIMAL_THINKING_MODEL_PREFIXES in config_model.py and at low thinking otherwise.",
+          "description": "Model used for the classify phase. When the model name starts with 'gemini-decision-', classification uses the Gemini Decisions API, which accepts only a bare model ID, so a decision model name with a path before or after it is not allowed. Otherwise classification uses structured JSON generation, running at minimal thinking for prefixes in _MINIMAL_THINKING_MODEL_PREFIXES in config_model.py and at low thinking otherwise.",
           "type": "string",
           "not": {
-            "pattern": "/gemini-decision-[^/]*$"
+            "pattern": "(^|/)gemini-decision-[^/]*/|/gemini-decision-[^/]*$"
           },
           "default": "gemini-decision-2"
         },

@@ -548,6 +548,12 @@ _VERTEX_MODEL_PATH = "projects/p/locations/eu/publishers/google/models/"
             True,
         ),
         (
+            "gemini-decision-2/versions/1",
+            GeminiConfig.classify_model,
+            False,
+            True,
+        ),
+        (
             f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
             f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
             False,
@@ -555,7 +561,13 @@ _VERTEX_MODEL_PATH = "projects/p/locations/eu/publishers/google/models/"
         ),
         ("custom-gemini-decision-2", "custom-gemini-decision-2", False, False),
     ],
-    ids=["bare", "decision_path", "generative_path", "non_prefix"],
+    ids=[
+        "bare",
+        "decision_path",
+        "decision_with_suffix",
+        "generative_path",
+        "non_prefix",
+    ],
 )
 def test_a_decision_classify_model_is_accepted_only_as_a_bare_id(
     caplog: pytest.LogCaptureFixture,

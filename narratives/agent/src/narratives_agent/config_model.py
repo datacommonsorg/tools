@@ -173,11 +173,11 @@ _THINKING_LEVEL_ORDER = (
 def is_decision_model(model: str) -> bool:
     """Reports whether `model` routes to the Gemini Decisions API.
 
-    Only a bare model ID matches. The Decisions API rejects a `models/` or
-    Vertex AI resource path, so `parse_agent_config` replaces one that names
-    a decision model before it reaches a caller.
+    Only a bare model ID matches. The Decisions API rejects every other form
+    of the name, so `parse_agent_config` replaces a decision model name that
+    carries a path before it reaches a caller.
     """
-    return model.startswith(_DECISION_MODEL_PREFIX)
+    return model.startswith(_DECISION_MODEL_PREFIX) and "/" not in model
 
 
 def _lowest_thinking_level(model: str) -> types.ThinkingLevel:
@@ -419,18 +419,18 @@ def _read_classify_model(section: Mapping[str, Any]) -> str:
     """Returns the model name under `gemini.classify_model`, or the default.
 
     The Decisions API accepts a model only as a bare ID and does not read a
-    project or location from the name. A `models/` or Vertex AI resource
-    path whose final segment is a decision model is therefore reported and
-    replaced by the default, like a blank name.
+    project or location from the name. A name in which a decision model is
+    one segment of a path, such as a `models/` or Vertex AI resource path, is
+    therefore reported and replaced by the default, like a blank name.
     """
     default = GeminiConfig.classify_model
     name = _read_model_name(section, "classify_model", default)
-    model_id = name.rsplit("/", 1)[-1]
-    if model_id != name and is_decision_model(model_id):
+    segments = name.split("/")
+    if len(segments) > 1 and any(map(is_decision_model, segments)):
         logger.warning(
-            "Agent configuration key %r names a Decisions API model by "
-            "resource path, and the Decisions API accepts only a bare model "
-            "ID; using %r",
+            "Agent configuration key %r names a Decisions API model in a "
+            "form other than a bare model ID, which is the only form the "
+            "Decisions API accepts; using %r",
             "gemini.classify_model",
             default,
         )
