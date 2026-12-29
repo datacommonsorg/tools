@@ -3,9 +3,8 @@
 This repository uses a centralized GitHub Actions CI orchestrator
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) to manage testing
 across multiple applications in the monorepo. In a monorepo containing multiple
-independent applications (such as `dataweaver`, `narratives`,
-`bigtable_automation`, `gcf`), individual applications may have their own test
-suites, linters, and build requirements.
+independent applications (such as `dataweaver` and `narratives`), individual
+applications may have their own test suites, linters, and build requirements.
 
 ## Overview
 
