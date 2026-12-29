@@ -17,10 +17,13 @@ Covers places covered by one side only, different reference dates and
 precisions, ties at the group cut-offs, the group-size cap, coverage symmetry,
 every pairing and parameter refusal, aligned-cohort inputs, fallbacks from
 `target` to `by` for requested places and display names, non-finite summary
-guards, helper preconditions, deterministic brute-force invariants, and prompt
-rendering.
+guards, helper preconditions, deterministic brute-force invariants, the
+Pearson correlation across the shared places (known values, the minimum
+number of places, constant variables, large magnitudes, overflow, and
+clamping), and prompt rendering.
 """
 
+import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -249,6 +252,26 @@ def _collect_place_dcids(entries: Sequence[RelationEntry]) -> list[str]:
     return [entry.place_dcid for entry in entries]
 
 
+def _relate_values(
+    by_values: Sequence[float],
+    target_values: Sequence[float],
+    *,
+    n: int = 1,
+) -> ScriptResult:
+    """Relates diabetes to income for places holding the values in order."""
+    places = [f"p{index:02d}" for index in range(len(by_values))]
+    return relate_cohorts(
+        _build_diabetes_table(dict(zip(places, target_values, strict=True))),
+        _build_income_table(dict(zip(places, by_values, strict=True))),
+        n=n,
+    )
+
+
+def _list_correlation_caveats(result: ScriptResult) -> list[str]:
+    """Returns the caveats of a result that are about the correlation."""
+    return [caveat for caveat in result.caveats if "Pearson" in caveat]
+
+
 def test_places_covered_by_one_side_are_dropped_and_reported() -> None:
     # Test: Places that only one cohort covers.
     # Situation: Income covers p01 to p12, highest first; diabetes covers
@@ -256,8 +279,10 @@ def test_places_covered_by_one_side_are_dropped_and_reported() -> None:
     #   low tail of the `by` cohort) have no target value.
     # Expectation: The pair keeps the nine shared places; the lowest group
     #   is the three lowest-income places that do have diabetes data; the
-    #   group summaries and their difference cover the listed entries; and
-    #   one caveat counts and names the places dropped from each side.
+    #   group summaries and their difference cover the listed entries; one
+    #   caveat counts and names the places dropped from each side; and no
+    #   correlation is computed, because nine places are shared although
+    #   each cohort holds ten or more.
     income = _build_income_table(
         {f"p{index:02d}": 13.0 - index for index in range(1, 13)}
     )
@@ -285,6 +310,7 @@ def test_places_covered_by_one_side_are_dropped_and_reported() -> None:
     assert metrics.target_only_place_count == 1
     assert metrics.by_only_place_count == 3
     assert metrics.group_size == 3
+    assert (metrics.pearson_r, metrics.r_squared) == (None, None)
     assert _collect_place_dcids(metrics.highest_by) == ["p01", "p02", "p03"]
     assert _collect_place_dcids(metrics.lowest_by) == ["p09", "p08", "p07"]
     assert metrics.highest_by[0] == RelationEntry(
@@ -1004,8 +1030,9 @@ def test_the_digest_renders_the_relation_for_the_prompt() -> None:
     # Test: Prompt rendering of a relation result.
     # Situation: A digest holding one `relate_cohorts` result.
     # Expectation: The block names the script and both variables, renders
-    #   the groups and their summaries, and states the methodology.
-    values = {"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0}
+    #   the groups, their summaries, and the correlation, and states the
+    #   methodology.
+    values = {f"p{index:02d}": float(index) for index in range(1, 11)}
     result = relate_cohorts(
         _build_diabetes_table(values), _build_income_table(values), n=1
     )
@@ -1014,10 +1041,14 @@ def test_the_digest_renders_the_relation_for_the_prompt() -> None:
         "Step s1: relate_cohorts on Diabetes prevalence "
         "(Percent_Person_WithDiabetes), Median income (Median_Income_Household)"
     )
-    assert '"highest_by":[{"rank":1,"is_tied":false,"place_dcid":"d"' in text
+    assert '"highest_by":[{"rank":1,"is_tied":false,"place_dcid":"p10"' in text
     assert '"lowest_by_summary":{"count":1,"target_mean":1' in text
-    assert '"target_mean_difference":3' in text
-    assert "method: Paired the 4 places with a value for both" in text
+    assert '"target_mean_difference":9,"pearson_r":1,"r_squared":1}' in text
+    assert "method: Paired the 10 places with a value for both" in text
+    assert (
+        "Computed the Pearson correlation coefficient of the two variables, "
+        "and its square, across all 10 places."
+    ) in text
 
 
 @dataclass(frozen=True)
@@ -1299,6 +1330,314 @@ def test_generated_relations_match_for_tables_and_aligned_cohorts() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("by_values", "target_values", "pearson_r", "r_squared"),
+    [
+        (
+            tuple(float(v) for v in range(1, 11)),
+            tuple(2.0 * v for v in range(1, 11)),
+            1.0,
+            1.0,
+        ),
+        (
+            tuple(float(v) for v in range(1, 11)),
+            tuple(22.0 - 2.0 * v for v in range(1, 11)),
+            -1.0,
+            1.0,
+        ),
+        (
+            tuple(float(v) for v in range(1, 11)),
+            tuple(abs(v - 5.5) for v in range(1, 11)),
+            0.0,
+            0.0,
+        ),
+        (
+            (-1e162, 1e162, *(0.0,) * 8),
+            (5e-162, 0.0, -1e162, 1e162, -5e-162, *(0.0,) * 5),
+            0.0,
+            0.0,
+        ),
+    ],
+    ids=[
+        "rising_line",
+        "falling_line",
+        "symmetric_v",
+        "negative_subnormal_underflow",
+    ],
+)
+def test_linear_unrelated_and_underflow_coefficients_are_exact(
+    by_values: Sequence[float],
+    target_values: Sequence[float],
+    pearson_r: float,
+    r_squared: float,
+) -> None:
+    # Test: Exact Pearson coefficients on boundary shapes and underflow.
+    # Situation: Ten shared places on a rising line, falling line, symmetric V,
+    #   or with a negative subnormal cross-product that underflows below zero.
+    # Expectation: `pearson_r` and `r_squared` match exact expected floats
+    #   (distinguishing `0.0` from `-0.0` via `repr`) with no caveat.
+    result = _relate_values(by_values, target_values)
+
+    metrics = _extract_metrics(result)
+    assert repr(metrics.pearson_r) == repr(pearson_r)
+    assert repr(metrics.r_squared) == repr(r_squared)
+    assert not _list_correlation_caveats(result)
+
+
+@pytest.mark.parametrize("by_step", [1, 3], ids=["distinct", "tied"])
+def test_correlation_covers_all_shared_places_not_only_groups(
+    by_step: int,
+) -> None:
+    # Test: All-places Pearson correlation vs group-only correlation and ties.
+    # Situation: Ten shared places (distinct or tied `by` values) related with
+    #   groups of two places, where the four grouped places correlate far more
+    #   strongly than all ten shared places.
+    # Expectation: `pearson_r` and `r_squared` match `statistics.correlation`
+    #   over all ten shared places (distinct from the groups-only correlation)
+    #   with no correlation caveat.
+    by_values = [float(index // by_step) for index in range(10)]
+    target_values = [6.0, 2.0, 7.0, 3.0, 7.0, 8.0, 2.0, 8.0, 1.0, 1.0]
+
+    result = _relate_values(by_values, target_values, n=2)
+
+    metrics = _extract_metrics(result)
+    expected = statistics.correlation(by_values, target_values)
+    assert metrics.pearson_r == pytest.approx(expected)
+    assert metrics.r_squared == pytest.approx(expected**2)
+    assert not _list_correlation_caveats(result)
+    if by_step == 1:
+        group_entries = (*metrics.highest_by, *metrics.lowest_by)
+        groups_only = statistics.correlation(
+            [entry.by_value for entry in group_entries],
+            [entry.target_value for entry in group_entries],
+        )
+        assert abs(groups_only) > abs(expected) + 0.3
+
+
+def test_a_correlation_requires_ten_shared_places() -> None:
+    # Test: Minimum shared-place threshold (10) for computing Pearson r and R^2.
+    # Situation: Nine varying shared places, nine constant shared places, and
+    #   ten varying shared places.
+    # Expectation: Below 10 places, both figures are None with no correlation
+    #   caveat (even when constant) and no correlation methodology sentence.
+    #   At 10 places, both match `statistics.correlation` with methodology.
+    target_values = (1.0, 3.0, 2.0, 5.0, 4.0, 7.0, 6.0, 9.0, 8.0, 10.0)
+    by_values = tuple(float(value) for value in range(1, 11))
+
+    for below_min in (
+        _relate_values(by_values[:9], target_values[:9]),
+        _relate_values((1.0,) * 9, target_values[:9]),
+    ):
+        metrics = _extract_metrics(below_min)
+        assert (metrics.pearson_r, metrics.r_squared) == (None, None)
+        assert not _list_correlation_caveats(below_min)
+        assert below_min.provenance.methodology is not None
+        assert "Pearson" not in below_min.provenance.methodology
+
+    ten_places = _relate_values(by_values, target_values)
+    ten_metrics = _extract_metrics(ten_places)
+    expected = statistics.correlation(by_values, target_values)
+    assert ten_metrics.pearson_r == pytest.approx(expected)
+    assert ten_metrics.r_squared == pytest.approx(expected**2)
+    assert not _list_correlation_caveats(ten_places)
+    assert ten_places.provenance.methodology is not None
+    assert ten_places.provenance.methodology.endswith(
+        "Computed the Pearson correlation coefficient of the two variables, "
+        "and its square, across all 10 places."
+    )
+
+
+@pytest.mark.parametrize(
+    ("by_values", "target_values", "constant_variables"),
+    [
+        (
+            (0.1,) * 12,
+            tuple(float(value) for value in range(1, 13)),
+            "Median income on 2022",
+        ),
+        (
+            tuple(float(value) for value in range(1, 13)),
+            (0.1,) * 12,
+            "Diabetes prevalence on 2022",
+        ),
+        (
+            (0.1,) * 12,
+            (0.7,) * 12,
+            "Diabetes prevalence on 2022 and for Median income on 2022",
+        ),
+    ],
+    ids=["constant_by", "constant_target", "both_constant"],
+)
+def test_a_constant_variable_has_no_correlation(
+    by_values: Sequence[float],
+    target_values: Sequence[float],
+    constant_variables: str,
+) -> None:
+    # Test: Constant variable detection across 12 shared places.
+    # Situation: `by`, `target`, or both hold identical values whose rounded
+    #   mean differs from the constant value (`0.1` repeated 12 times).
+    # Expectation: `pearson_r` and `r_squared` are None, and one caveat names
+    #   every constant variable.
+    result = _relate_values(by_values, target_values)
+
+    metrics = _extract_metrics(result)
+    assert (metrics.pearson_r, metrics.r_squared) == (None, None)
+    assert _list_correlation_caveats(result) == [
+        f"Every shared place reports the same value for {constant_variables}, "
+        "so the Pearson correlation is undefined."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("by_values", "target_values", "is_constant"),
+    [
+        (
+            [float(value) for value in range(5, 15)],
+            [(float(value) + 0.3) - float(value) for value in range(5, 15)],
+            True,
+        ),
+        (
+            [1.0 + index * 5e-14 for index in range(10)],
+            [float(index + 1) for index in range(10)],
+            True,
+        ),
+        (
+            [1.0 + index * 2e-13 for index in range(10)],
+            [float(index + 1) for index in range(10)],
+            False,
+        ),
+    ],
+    ids=["derived_rounding_noise", "within_1e-12_tol", "beyond_1e-12_tol"],
+)
+def test_constancy_tolerance_filters_rounding_noise(
+    by_values: Sequence[float],
+    target_values: Sequence[float],
+    is_constant: bool,
+) -> None:
+    # Test: Relative constancy tolerance (`1e-12`) boundary and derived noise.
+    # Situation: Ten shared places with floating-point subtraction noise
+    #   (`(x + 0.3) - x`), a spread of `4.5e-13` (below `1e-12`), or a spread
+    #   of `1.8e-12` (above `1e-12`).
+    # Expectation: Spreads within `1e-12` report None with one constant-variable
+    #   caveat; spreads beyond `1e-12` compute Pearson r (~1.0) without caveat.
+    result = _relate_values(by_values, target_values)
+
+    metrics = _extract_metrics(result)
+    if is_constant:
+        assert (metrics.pearson_r, metrics.r_squared) == (None, None)
+        assert len(_list_correlation_caveats(result)) == 1
+    else:
+        assert metrics.pearson_r == pytest.approx(1.0, abs=1e-3)
+        assert not _list_correlation_caveats(result)
+
+
+@pytest.mark.parametrize("constant_side", ["target", "by"])
+def test_constancy_is_evaluated_only_over_shared_places(
+    constant_side: str,
+) -> None:
+    # Test: Variable constant across shared places, varying on an unshared one.
+    # Situation: Ten shared places report `7.0` while an 11th unshared place
+    #   reports `9.0`; the other variable varies across the 10 shared places.
+    # Expectation: Both figures are None with a constant-variable caveat.
+    shared = [f"p{index:02d}" for index in range(10)]
+    constant = {**dict.fromkeys(shared, 7.0), "x99": 9.0}
+    varying = {place: float(index) for index, place in enumerate(shared)}
+    target_values, by_values = (
+        (constant, varying)
+        if constant_side == "target"
+        else (varying, constant)
+    )
+
+    result = relate_cohorts(
+        _build_diabetes_table(target_values), _build_income_table(by_values)
+    )
+
+    metrics = _extract_metrics(result)
+    assert metrics.shared_place_count == 10
+    assert (metrics.pearson_r, metrics.r_squared) == (None, None)
+    assert len(_list_correlation_caveats(result)) == 1
+
+
+@pytest.mark.parametrize(
+    ("by_offset", "by_scale", "target_scale"),
+    [(1e12, 1.0, 1.0), (0.0, 1e150, 1e150), (0.0, 1e200, 1e-200)],
+    ids=["offset_1e12", "scale_1e150", "scales_1e200_and_1e-200"],
+)
+def test_the_correlation_is_stable_across_magnitudes(
+    by_offset: float, by_scale: float, target_scale: float
+) -> None:
+    # Test: Numerical stability under large offsets and extreme scales.
+    # Situation: Values shifted by `1e12` or scaled to `1e150` / `1e200` and
+    #   `1e-200`, where unscaled sums of squares cancel, overflow, or underflow.
+    # Expectation: `pearson_r` and `r_squared` match exact `sqrt(75 / 671)` and
+    #   `75 / 671`.
+    by_values = [value * by_scale + by_offset for value in range(1, 11)]
+    target_values = [
+        value * target_scale
+        for value in (3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0, 5.0, 3.0)
+    ]
+
+    metrics = _extract_metrics(_relate_values(by_values, target_values))
+
+    assert metrics.pearson_r == pytest.approx(math.sqrt(75 / 671), rel=1e-12)
+    assert metrics.r_squared == pytest.approx(75 / 671, rel=1e-12)
+
+
+_ONE_TO_TEN = tuple(float(value) for value in range(1, 11))
+
+
+@pytest.mark.parametrize(
+    ("by_values", "target_values"),
+    [
+        (_ONE_TO_TEN, (*(1e308,) * 9, -1e308)),
+        (_ONE_TO_TEN, (1.7e308, *(-0.35e308,) * 9)),
+        ((*(1e308,) * 9, -1e308), _ONE_TO_TEN),
+    ],
+    ids=["target_mean_overflows", "target_deviation_overflows", "by_overflows"],
+)
+def test_an_overflowing_correlation_reports_none_with_a_caveat(
+    by_values: Sequence[float], target_values: Sequence[float]
+) -> None:
+    # Test: Overflow protection in Pearson mean and deviation calculations.
+    # Situation: Ten shared places whose mean or max deviation overflows float.
+    # Expectation: Both figures are None with the floating-point-range caveat.
+    result = _relate_values(by_values, target_values)
+
+    metrics = _extract_metrics(result)
+    assert (metrics.pearson_r, metrics.r_squared) == (None, None)
+    assert _list_correlation_caveats(result) == [
+        "The Pearson correlation is not computed, because its calculation "
+        "exceeds the floating-point range."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("by_values", "factor", "expected_r"),
+    [
+        ((16.4, 33.9, 92.4, 41.8, 95.2, 7.8, 55.3, 78.1, 81.0, 33.7), 0.3, 1.0),
+        (
+            (97.1, 65.1, 34.8, 54.4, 13.1, 1.5, 96.1, 64.4, 52.2, 92.4),
+            -0.7,
+            -1.0,
+        ),
+    ],
+    ids=["above_one", "below_minus_one"],
+)
+def test_a_coefficient_rounded_past_one_is_clamped(
+    by_values: Sequence[float], factor: float, expected_r: float
+) -> None:
+    # Test: Clamping when floating-point rounding pushes `|r|` 1 ULP past 1.0.
+    # Situation: Exact linear multiples whose unclamped quotient equals
+    #   `±1.0000000000000002`.
+    # Expectation: `pearson_r` is clamped to `±1.0` and `r_squared` is `1.0`.
+    target_values = tuple(value * factor for value in by_values)
+
+    metrics = _extract_metrics(_relate_values(by_values, target_values))
+
+    assert metrics.pearson_r == expected_r
+    assert metrics.r_squared == 1.0
+
+
 def test_two_window_cohorts_are_related_by_their_figure_labels() -> None:
     # Test: Relating two `Cohort` inputs whose reference dates are date windows.
     # Situation: The change in diabetes prevalence from 2020 to 2024 for `a`
@@ -1380,6 +1719,43 @@ def test_a_window_cohort_is_related_to_a_single_date_cohort() -> None:
         "the 1 places with the highest and the 1 with the lowest Median "
         "income."
     )
+
+
+def test_window_cohort_correlation_and_constant_label() -> None:
+    # Test: Correlation and constant-variable caveat on date-window cohorts.
+    # Situation: Ten shared places with linear window cohorts, then with a
+    #   constant `by` window cohort (2018 to 2022).
+    # Expectation: Linear cohorts yield `-1.0` / `1.0` and the correlation
+    #   methodology sentence; the constant cohort yields `(None, None)` and
+    #   names the window label `"change in Median income from 2018 to 2022"`.
+    places = [f"p{index:02d}" for index in range(10)]
+    correlated = relate_cohorts(
+        _build_diabetes_change(
+            {p: 20.0 - 2.0 * i for i, p in enumerate(places)}
+        ),
+        _build_income_change({p: float(i) for i, p in enumerate(places)}),
+        n=2,
+    )
+    corr_metrics = _extract_metrics(correlated)
+    assert (corr_metrics.pearson_r, corr_metrics.r_squared) == (-1.0, 1.0)
+    assert not _list_correlation_caveats(correlated)
+    assert correlated.provenance.methodology is not None
+    assert correlated.provenance.methodology.endswith(
+        "Computed the Pearson correlation coefficient of the two variables, "
+        "and its square, across all 10 places."
+    )
+
+    constant = relate_cohorts(
+        _build_diabetes_change({p: float(i) for i, p in enumerate(places)}),
+        _build_income_change(dict.fromkeys(places, 3.0)),
+        n=2,
+    )
+    const_metrics = _extract_metrics(constant)
+    assert (const_metrics.pearson_r, const_metrics.r_squared) == (None, None)
+    assert _list_correlation_caveats(constant) == [
+        "Every shared place reports the same value for change in Median "
+        "income from 2018 to 2022, so the Pearson correlation is undefined."
+    ]
 
 
 @pytest.mark.parametrize(
