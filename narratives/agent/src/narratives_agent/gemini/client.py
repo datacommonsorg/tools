@@ -1580,13 +1580,14 @@ async def async_gemini_decisions(
         if not isinstance(response, decisions.CreateDecisionResponse):
             raise ValueError("Decision response must be an object")
         call_usage = _extract_decision_call_usage(response)
-        block_reason = _extract_decision_block_reason(response)
     except ValueError as error:
         raise GeminiError(
             _report_failure(f"Invalid decision response: {error}", model),
             is_retryable=True,
         ) from error
 
+    # Usage is recorded before the rest of the reply is validated, so a
+    # reply that reports token counts is counted even when it is rejected.
     _record_usage(
         token_usage,
         call_usage,
@@ -1594,15 +1595,16 @@ async def async_gemini_decisions(
         model=model,
         round_number=None,
     )
-    if block_reason is not None:
-        if block_reason in _DECISION_BLOCKED_REASONS:
-            raise _report_blocked(block_reason, model)
-        _report_withheld(block_reason[:_MAX_BLOCK_REASON_LENGTH], model)
-        return DecisionResponse()
     try:
-        return _normalize_decision_response(response)
+        block_reason = _extract_decision_block_reason(response)
+        if block_reason is None:
+            return _normalize_decision_response(response)
     except ValueError as error:
         raise GeminiError(
             _report_failure(f"Invalid decision response: {error}", model),
             is_retryable=True,
         ) from error
+    if block_reason in _DECISION_BLOCKED_REASONS:
+        raise _report_blocked(block_reason, model)
+    _report_withheld(block_reason[:_MAX_BLOCK_REASON_LENGTH], model)
+    return DecisionResponse()

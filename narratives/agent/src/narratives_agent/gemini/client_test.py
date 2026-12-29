@@ -3302,23 +3302,27 @@ def test_decision_response_rejects_booleans_in_place_of_numbers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_decisions_invalid_answers_still_record_reported_usage(
-    gemini: _FakeGemini,
+@pytest.mark.parametrize(
+    "invalid_part",
+    [
+        pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": 1.5}}},
+            id="answers",
+        ),
+        pytest.param({"prompt_feedback": "bad"}, id="prompt_feedback"),
+    ],
+)
+async def test_decisions_invalid_reply_still_records_reported_usage(
+    gemini: _FakeGemini, invalid_part: dict[str, Any]
 ) -> None:
-    # Test: Token accounting for a Decisions API reply whose answers fail
-    #   validation.
+    # Test: Token accounting for a Decisions API reply that fails validation
+    #   after its usage.
     # Situation: The reply reports token usage alongside an out-of-range
-    #   `noul` probability.
+    #   `noul` probability or a `prompt_feedback` that is not an object.
     # Expectation: A retryable `GeminiError` is raised, and the call's token
     #   usage is recorded.
     gemini.respond(
-        _answer(
-            200,
-            json={
-                "answers": {"q": {"type": "noul", "noul": 1.5}},
-                "usage": _DECISION_USAGE,
-            },
-        )
+        _answer(200, json={**invalid_part, "usage": _DECISION_USAGE})
     )
     usage = TokenUsage()
 
