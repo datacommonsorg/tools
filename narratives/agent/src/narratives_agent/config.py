@@ -27,7 +27,9 @@ chat availability environment overrides to the loaded `chat` section, and
 On every path the default prompt bodies in `defaults/prompts/` are read first,
 and the configured prompts (`prompts/<slot>.md` beside `CONFIG_URL`, then
 inline `prompts` entries) are layered over them slot by slot. A configured
-prompt that is absent or fails to load leaves the default prompt in place.
+prompt that is absent or fails to load leaves the default prompt in place. A
+configured `classify` prompt is reported at load when the classify model
+does not read it.
 
 `get_current_date` returns the current date in the `TIMEZONE` zone, or the
 date that `pin_current_date` holds for the current context, so every caller
@@ -55,6 +57,7 @@ from narratives_agent.config_model import (
     AgentConfig,
     ChatConfig,
     DebugConfig,
+    is_decision_model,
     parse_agent_config,
 )
 from narratives_agent.secret_manager import fetch_secret_with_ttl
@@ -239,7 +242,7 @@ def _layer_prompts(
     config: dict[str, Any],
     fetched_prompts: dict[str, str],
     prompts_dir: Path,
-) -> None:
+) -> set[str]:
     """Sets `config["prompts"]` to the default prompts with overrides applied.
 
     Precedence per slot, lowest first: the default `<slot>.md` in
@@ -261,8 +264,12 @@ def _layer_prompts(
             by slot; empty when there is no `CONFIG_URL`. Every value must be
             a non-empty string, which `_fetch_prompt_bodies` guarantees.
         prompts_dir: The directory holding the default `<slot>.md` files.
+
+    Returns:
+        The slots whose body differs from the default prompt.
     """
-    prompts = _read_prompt_files(prompts_dir)
+    defaults = _read_prompt_files(prompts_dir)
+    prompts = dict(defaults)
     sources = dict.fromkeys(prompts, "default")
     prompts.update(fetched_prompts)
     sources.update(dict.fromkeys(fetched_prompts, "fetched"))
@@ -311,6 +318,46 @@ def _layer_prompts(
             missing,
             prompts_dir,
         )
+    return {
+        slot for slot, body in prompts.items() if body != defaults.get(slot)
+    }
+
+
+def _parse_layered_config(
+    config: dict[str, Any],
+    fetched_prompts: dict[str, str],
+    prompts_dir: Path,
+) -> AgentConfig:
+    """Layers the prompts into `config` and parses the result.
+
+    A Decisions API classify model classifies from code-owned questions and
+    does not read the `classify` prompt, so a `classify` prompt that differs
+    from the default is reported as unused. The comparison is by body
+    because the development server inlines the default prompts into
+    `config.json`.
+
+    Args:
+        config: The configuration document, updated in place.
+        fetched_prompts: Prompt bodies fetched from beside `CONFIG_URL`, keyed
+            by slot; empty when there is no `CONFIG_URL`.
+        prompts_dir: The directory holding the default `<slot>.md` files.
+
+    Returns:
+        The parsed configuration.
+    """
+    customized_slots = _layer_prompts(config, fetched_prompts, prompts_dir)
+    parsed = parse_agent_config(config)
+    classify_model = parsed.gemini.classify_model
+    if "classify" in customized_slots and is_decision_model(classify_model):
+        logger.warning(
+            "The configured classify prompt is not used: "
+            "gemini.classify_model %r classifies through the Gemini "
+            "Decisions API, which does not read it. To classify with the "
+            "configured prompt, set gemini.classify_model to a generative "
+            "model",
+            classify_model,
+        )
+    return parsed
 
 
 def bootstrap_config_from_url() -> None:
@@ -363,10 +410,9 @@ def bootstrap_config_from_url() -> None:
         )
         return
 
-    _layer_prompts(
+    _bootstrapped_config = _parse_layered_config(
         config, _fetch_prompt_bodies(url), settings.defaults_dir / "prompts"
     )
-    _bootstrapped_config = parse_agent_config(config)
 
 
 def _load_config_file(
@@ -398,8 +444,7 @@ def _load_config_file(
             _config_mtime = 0.0
             _config_path = None
             return None
-        _layer_prompts(document, {}, prompts_dir)
-        _config_cache = parse_agent_config(document)
+        _config_cache = _parse_layered_config(document, {}, prompts_dir)
         _config_mtime = current_mtime
         _config_path = config_path
         logger.info("Config loaded/reloaded from config.json")
@@ -429,8 +474,9 @@ def _load_defaults_config(defaults_dir: Path) -> AgentConfig | None:
     try:
         document = json.loads(config_path.read_text(encoding="utf-8"))
         if isinstance(document, dict):
-            _layer_prompts(document, {}, defaults_dir / "prompts")
-            config = parse_agent_config(document)
+            config = _parse_layered_config(
+                document, {}, defaults_dir / "prompts"
+            )
             logger.info("Config loaded from %s", defaults_dir)
         else:
             logger.error("%s does not contain a JSON object", config_path)

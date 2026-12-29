@@ -689,6 +689,51 @@ def test_load_config_warns_about_an_unusable_inline_prompt(
 
 
 @pytest.mark.parametrize(
+    ("classify_model", "classify_prompt", "is_warned"),
+    [
+        (None, "Custom classify.", True),
+        (None, _DEFAULT_PROMPTS["classify"], False),
+        ("gemini-3.5-flash-lite", "Custom classify.", False),
+    ],
+    ids=["custom prompt", "inlined default prompt", "generative model"],
+)
+def test_load_config_warns_about_a_classify_prompt_the_model_does_not_read(
+    agent_root: Path,
+    defaults_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+    classify_model: str | None,
+    classify_prompt: str,
+    is_warned: bool,
+) -> None:
+    # Test: The report of a configured `classify` prompt that a Decisions API
+    #   classify model does not read.
+    # Situation: `agent_root/config.json` carries an inline `classify` prompt
+    #   that differs from the default prompt or repeats it, and leaves
+    #   `gemini.classify_model` at its Decisions API default or names a
+    #   generative model.
+    # Expectation: The prompt is layered in every case. One warning naming
+    #   `gemini.classify_model` is logged only for the prompt that differs
+    #   from the default under the Decisions API model.
+    document: dict[str, object] = {"prompts": {"classify": classify_prompt}}
+    if classify_model is not None:
+        document["gemini"] = {"classify_model": classify_model}
+    (agent_root / "config.json").write_text(json.dumps(document), "utf-8")
+    _write_defaults(defaults_dir, {}, _DEFAULT_PROMPTS)
+
+    with caplog.at_level("WARNING"):
+        loaded = config.load_config()
+
+    assert loaded is not None
+    assert loaded.prompts.classify == classify_prompt
+    warning_messages = [
+        r.getMessage() for r in caplog.records if r.levelname == "WARNING"
+    ]
+    assert ["gemini.classify_model" in m for m in warning_messages] == (
+        [True] if is_warned else []
+    )
+
+
+@pytest.mark.parametrize(
     "bodies",
     [{}, {_CONFIG_URL: "{not json"}, {_CONFIG_URL: "[1, 2]"}],
     ids=["unreachable", "malformed", "not an object"],
