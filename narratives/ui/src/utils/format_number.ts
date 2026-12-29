@@ -96,8 +96,13 @@ function trimZeros(value: string): string {
 }
 
 /**
- * Counts digits after the decimal point in a decimal string. A negative
- * exponent, as in `7.2e-05`, moves the point left by that many places.
+ * Counts the digits after the decimal point of a number written as text.
+ *
+ * Expects text the caller has already validated: no thousands separators,
+ * and no exponent other than a lowercase `e-<digits>`, the one form that
+ * `NUMBER_TOKEN` and `NUMERIC_CELL` admit. That exponent, as in `7.2e-05`,
+ * moves the point left by that many places. Other exponent forms
+ * (`7.2E-05`, `7.2e05`) are not handled.
  */
 function countDecimalDigits(decimalText: string): number {
   const exponentStart = decimalText.indexOf('e-');
