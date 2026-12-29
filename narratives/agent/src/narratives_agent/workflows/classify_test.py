@@ -1109,8 +1109,36 @@ async def test_clarification_safety_block_propagates_gemini_blocked_error(
 
 
 @pytest.mark.asyncio
+async def test_decision_below_clarification_threshold_admits_without_a_draft(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    model: Callable[..., list[Any]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: The lower side of `CLARIFICATION_THRESHOLD` on the Decisions API
+    #   path.
+    # Situation: The Decisions API returns `admission="serviceable"` and a
+    #   `needs_clarification` probability just below the threshold.
+    # Expectation: The query is admitted without a clarification question,
+    #   and the clarification model is not called.
+    decisions_model(
+        _decision_verdict(
+            needs_clarification=classify.CLARIFICATION_THRESHOLD - 0.001
+        )
+    )
+    generative_requests = model(GeminiResponse(text="Should not be called"))
+
+    outcome = await classify.classify_query(
+        _transcript(), AgentConfig(), telemetry
+    )
+
+    assert isinstance(outcome, classify.Admitted)
+    assert outcome.classification.clarification is None
+    assert generative_requests == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bad_reply",
+    ("bad_reply", "expected_attempts", "is_retryable"),
     [
         pytest.param(
             DecisionResponse(
@@ -1120,35 +1148,88 @@ async def test_clarification_safety_block_propagates_gemini_blocked_error(
                     if k != "pattern"
                 }
             ),
+            2,
+            True,
             id="missing_required_answer",
         ),
         pytest.param(
+            DecisionResponse(
+                answers={
+                    **_decision_verdict().answers,
+                    "needs_clarification": ChoiceAnswer(choice="yes"),
+                }
+            ),
+            2,
+            True,
+            id="mismatched_answer_type",
+        ),
+        pytest.param(
             _decision_verdict(pattern="not_a_pattern"),
+            2,
+            True,
             id="invalid_choice_label",
         ),
         pytest.param(
             GeminiError("Server error (500)", is_retryable=True),
+            2,
+            True,
             id="retryable_gemini_error",
+        ),
+        pytest.param(
+            GeminiError("HTTP 403: denied", is_retryable=False),
+            1,
+            False,
+            id="permanent_gemini_error",
         ),
     ],
 )
-async def test_invalid_or_transient_decision_replies_retry_once_then_fail(
+async def test_failed_decision_replies_retry_once_unless_permanent(
     decisions_model: Callable[..., list[dict[str, Any]]],
     telemetry: TurnTelemetry,
     bad_reply: DecisionResponse | Exception,
+    expected_attempts: int,
+    is_retryable: bool,
 ) -> None:
-    # Test: Decisions API validation failures and transient errors.
-    # Situation: Both attempts return a missing required answer, an
-    #   unrecognized choice label, or a retryable `GeminiError`.
-    # Expectation: Retries once (2 calls total) and raises retryable
-    #   `ScreeningUnavailableError(CLASSIFIER_UNAVAILABLE)`.
+    # Test: Decisions API validation failures, transient errors, and
+    #   permanent errors.
+    # Situation: Every attempt returns a missing required answer, an answer
+    #   of the wrong type for its question, an unrecognized choice label, a
+    #   retryable `GeminiError`, or a permanent `GeminiError`.
+    # Expectation: A retryable failure is retried once (2 calls total) and a
+    #   permanent failure is not retried. Both raise
+    #   `ScreeningUnavailableError(CLASSIFIER_UNAVAILABLE)` with the matching
+    #   `is_retryable`.
     requests = decisions_model(bad_reply)
 
     with pytest.raises(classify.ScreeningUnavailableError) as raised:
         await classify.classify_query(_transcript(), AgentConfig(), telemetry)
 
     assert raised.value.error_type == ErrorType.CLASSIFIER_UNAVAILABLE
-    assert raised.value.is_retryable is True
+    assert raised.value.is_retryable is is_retryable
+    assert len(requests) == expected_attempts
+
+
+@pytest.mark.asyncio
+async def test_decision_second_attempt_that_succeeds_admits_the_query(
+    decisions_model: Callable[..., list[dict[str, Any]]],
+    telemetry: TurnTelemetry,
+) -> None:
+    # Test: Recovery on the second Decisions API attempt.
+    # Situation: The first attempt raises a retryable `GeminiError` and the
+    #   second returns a valid verdict.
+    # Expectation: The query is admitted with the verdict's pattern after 2
+    #   calls.
+    requests = decisions_model(
+        GeminiError("Server error (503)", is_retryable=True),
+        _decision_verdict(pattern="top_n_ranking"),
+    )
+
+    outcome = await classify.classify_query(
+        _transcript(), AgentConfig(), telemetry
+    )
+
+    assert isinstance(outcome, classify.Admitted)
+    assert outcome.classification.pattern == "top_n_ranking"
     assert len(requests) == 2
 
 

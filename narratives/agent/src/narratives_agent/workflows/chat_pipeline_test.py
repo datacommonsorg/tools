@@ -130,6 +130,8 @@ from narratives_agent.analytics.ranking import rank_cohort
 from narratives_agent.analytics.tables import ObservationRow, ObservationTable
 from narratives_agent.analytics.timeseries import analyze_timeseries
 from narratives_agent.config_model import (
+    DEFAULT_GEMINI_CLARIFICATION_MODEL,
+    DEFAULT_GEMINI_CLASSIFY_MODEL,
     DEFAULT_UNAVAILABLE_MESSAGE,
     AgentConfig,
     ChatConfig,
@@ -144,7 +146,13 @@ from narratives_agent.gemini.client import (
     GeminiError,
     GeminiStreamError,
 )
-from narratives_agent.gemini.response import GeminiResponse, StreamChunk
+from narratives_agent.gemini.response import (
+    ChoiceAnswer,
+    DecisionResponse,
+    GeminiResponse,
+    NoulAnswer,
+    StreamChunk,
+)
 from narratives_agent.gemini.schemas import QueryClassification
 from narratives_agent.json_value import JsonObject, JsonValue
 from narratives_agent.mcp import capabilities
@@ -3282,6 +3290,80 @@ async def test_classification_opens_its_system_instruction_with_the_pinned_date(
     )
     assert request["messages"] == [
         {"role": "user", "parts": [{"text": _QUESTION}]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_default_classification_sends_the_date_and_records_both_calls(
+    monkeypatch: pytest.MonkeyPatch, turn: _Turn, structured_lines: list[str]
+) -> None:
+    # Test: The Decisions API classify phase of a turn on the default models.
+    # Situation: The turn starts on 2031-02-03 and classification runs with
+    #   only its two model calls and its Model Armor screening replaced. The
+    #   Decisions API reply says that the query needs clarification, and
+    #   each call reports token counts.
+    # Expectation: The Decisions API input opens with the pinned date, the
+    #   turn ends as a clarification, and its `chat_turn` record lists one
+    #   `classify` call and one `clarification` call with their default
+    #   models.
+    monkeypatch.setattr(config, "_format_current_date", lambda: "2031-02-03")
+    counts = TokenCounts(prompt=1, candidates=1, thoughts=1, total=3)
+    inputs: list[str] = []
+
+    async def decide(
+        *,
+        input_text: str,
+        model: str,
+        token_usage: TokenUsage,
+        token_role: GeminiRole,
+        **_: object,
+    ) -> DecisionResponse:
+        inputs.append(input_text)
+        token_usage.add(counts, role=token_role, model=model)
+        return DecisionResponse(
+            answers={
+                "admission": ChoiceAnswer(choice="serviceable"),
+                "needs_clarification": NoulAnswer(probability=0.9),
+                "pattern": ChoiceAnswer(choice="single_point"),
+                "geographic_shape": ChoiceAnswer(choice="single_place"),
+            }
+        )
+
+    async def draft(
+        *,
+        model: str,
+        token_usage: TokenUsage,
+        token_role: GeminiRole,
+        **_: object,
+    ) -> GeminiResponse:
+        token_usage.add(counts, role=token_role, model=model)
+        return GeminiResponse(text=_CLARIFICATION_QUESTION)
+
+    async def pass_screening(query: str) -> str | None:
+        return None
+
+    monkeypatch.setattr(classify_module, "async_gemini_decisions", decide)
+    monkeypatch.setattr(classify_module, "async_gemini_request", draft)
+    monkeypatch.setattr(classify_module, "screen_user_prompt", pass_screening)
+    monkeypatch.setattr(
+        chat_pipeline, "classify_query", classify_module.classify_query
+    )
+
+    await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
+
+    (input_text,) = inputs
+    assert input_text.startswith(f"{CURRENT_DATE_LABEL} 2031-02-03\n")
+    record = _get_chat_turn_record(structured_lines)
+    assert record["outcome"] == "clarified"
+    token_calls = record["token_calls"]
+    assert isinstance(token_calls, list)
+    assert [
+        (call["role"], call["model"])
+        for call in token_calls
+        if isinstance(call, dict)
+    ] == [
+        ("classify", DEFAULT_GEMINI_CLASSIFY_MODEL),
+        ("clarification", DEFAULT_GEMINI_CLARIFICATION_MODEL),
     ]
 
 
