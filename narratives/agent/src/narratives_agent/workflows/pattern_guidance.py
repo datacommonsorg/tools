@@ -69,6 +69,28 @@ class Directive:
                 assert_never(phase)
 
 
+# How an answer words a correlation that the digest calculates. The
+# `correlation` synthesis directives for a cohort and for named places share
+# it, because `relate_cohorts` calculates a correlation for ten or more
+# places however they were fetched.
+_CALCULATED_CORRELATION_SYNTHESIS = (
+    "When the digest gives a Pearson correlation coefficient and its "
+    'square, word the finding as "Relationships between two measures" '
+    "describes for a calculated correlation: name the strength of the "
+    "correlation that section assigns to the coefficient, give the "
+    "direction in plain words through the two measures unless there is "
+    "virtually no correlation, give both figures once in parentheses "
+    "exactly as given, and state that the correlation does not establish "
+    "causation or show that one measure causes the other."
+)
+
+# What an answer about places says instead of the side-by-side statement
+# when the digest gives no correlation because a measure does not vary.
+_CONSTANT_MEASURE_SYNTHESIS = (
+    "When a caveat says that a measure has the same value in every place, "
+    "state that as the finding in place of that statement."
+)
+
 # One directive per pattern.
 _DIRECTIVES: Mapping[QueryPattern, Directive] = {
     "single_point": Directive(
@@ -237,14 +259,20 @@ _DIRECTIVES: Mapping[QueryPattern, Directive] = {
             "that section describes; otherwise write no scatter and no "
             "sentences leading to one. Say in plain words what the figures "
             "show and name the notable exception, without naming any place's "
-            "ranking twice. State clearly in the opening or finding that the "
-            "side-by-side comparison does not measure a statistical "
-            "correlation and does not establish causation or show that one "
-            "measure causes the other, even when the question asks only to "
-            "compare them. Use measured tendency wording and avoid strong "
-            'coupling idioms such as "go hand in hand" or "closely tied". '
-            "Claim no strength of association and no cause, and never open "
-            "with a remark about what was or was not computed."
+            "ranking twice. "
+            + _CALCULATED_CORRELATION_SYNTHESIS
+            + " When the digest gives none, state clearly in the opening or "
+            "finding that the side-by-side comparison does not measure a "
+            "statistical correlation and does not establish causation or "
+            "show that one measure causes the other, even when the question "
+            "asks only to compare them. "
+            + _CONSTANT_MEASURE_SYNTHESIS
+            + " When the groups are formed by that measure, give no group "
+            "comparison and no group tables. Use measured tendency wording and "
+            'avoid strong coupling idioms such as "go hand in hand" or '
+            '"closely tied". Without a calculated correlation, claim no '
+            "strength of association. Claim no cause, and never open with a "
+            "remark about what was or was not computed."
         ),
     ),
     "composition": Directive(
@@ -361,19 +389,28 @@ _DIRECTIVES: Mapping[QueryPattern, Directive] = {
 # Replaces the `correlation` synthesis directive when no fetched table covers
 # a cohort. A `scatter` chart is drawn only across a cohort, so a question
 # about named places is answered with the comparison layout and its charts.
+# Ten or more named places still give a calculated correlation, which the
+# answer then reports.
 _NAMED_PLACE_CORRELATION_SYNTHESIS = (
     'Write the answer as "Comparing several places" describes, with its '
-    "tables and charts. Describe the relationship from the figures given: say "
-    "in plain words how the indicators move together across the places and "
-    "name the leading place, then name the notable exception, or the place "
-    "at the bottom when nothing breaks the pattern. Name the source in the "
-    "opening, and state clearly in the opening or finding that the "
-    "side-by-side comparison does not measure a statistical correlation and "
-    "does not establish causation or show that one measure causes the other, "
-    "even when the question asks only to compare them. Use measured tendency "
-    'wording and avoid strong coupling idioms such as "go hand in hand" or '
-    '"closely tied". Claim no strength or direction of association beyond '
-    "what those figures show, and no cause."
+    "tables and charts, and name the source in the opening. "
+    + _CALCULATED_CORRELATION_SYNTHESIS
+    + " After that, name the leading place and the notable exception, "
+    "or the place at the bottom when nothing breaks the pattern, without "
+    "stating the direction again. When the digest gives none, "
+    "describe the relationship from the figures given: say in plain words "
+    "how the indicators move together across the places and name the "
+    "leading place, then name the notable exception, or the place at the "
+    "bottom when nothing breaks the pattern, and state clearly in the "
+    "opening or finding that the side-by-side comparison does not measure a "
+    "statistical correlation and does not establish causation or show that "
+    "one measure causes the other, even when the question asks only to "
+    "compare them. "
+    + _CONSTANT_MEASURE_SYNTHESIS
+    + " Use measured tendency wording and avoid strong coupling idioms such "
+    'as "go hand in hand" or "closely tied". Without a calculated correlation, '
+    "claim no strength or direction of association beyond what those "
+    "figures show. Claim no cause."
 )
 
 # Replaces the `correlation` synthesis directive when no fetched table covers

@@ -434,15 +434,20 @@ numbers per bullet.
 ### Relationships between two measures
 
 When the answer relates two measures across places (education and income
-across states), the figures show where the places stand on both measures,
-never a correlation: no correlation figure or test is calculated. The
-same holds when it relates two measures of one place over time. The
-layout follows what the data covers:
+across states), the figures show where the places stand on both measures.
+A correlation is reported only when the digest calculates one: a result
+that relates the two measures across ten or more places gives a Pearson
+correlation coefficient, `pearson_r`, and its square, `r_squared`, both
+calculated across every place that has both figures. No correlation
+figure or test is calculated for fewer than ten places, for two measures
+of one place over time, or when `pearson_r` is null for another reason,
+and the answer then reports none. The layout follows what the data covers:
 
 - All places of a kind (every state, every country of a region), compared
   through the digest's highest and lowest groups:
   1. The opening gives the group comparison, with the year of each measure,
-     then the sentence that states the pattern.
+     then the sentence that states the pattern, with the correlation when
+     the digest calculates one.
   2. One table per group, each with both measures, after a section
      heading naming the group by the measure it is grouped by
      (`## Highest median household income`, then
@@ -460,10 +465,18 @@ layout follows what the data covers:
      cannot show.
   4. One closing sentence on the years of the two measures, when they
      differ, and on any place left out for lack of data.
-- A few named places (the G7, three cities): write the answer as
-  "Comparing several places" describes, with its tables or bullets and
+- Named places (the G7, three cities, ten countries): write the answer
+  as "Comparing several places" describes, with its tables or bullets and
   line charts. Do not draw a scatter: a scatter needs every place of a
-  kind. Name the source in the opening, as every headline does.
+  kind. Name the source in the opening, as every headline does. When the
+  digest calculates a correlation across the named places, which it does
+  for ten or more, the opening has three sentences in place of that
+  section's two. The first names the source and states the pattern as the
+  rules below describe for a calculated correlation: its direction, when
+  there is one to give, its strength, and its two figures, the only
+  figures the opening carries. The second states non-causation. The third
+  names the leader and the notable exception, or the place at the bottom
+  when nothing breaks the pattern, without stating the direction again.
 - One place over time (inflation and unemployment in one country): there
   are no places to compare, so set the two measures' histories side by
   side. Open with one or two sentences that name the source, say how each
@@ -476,8 +489,9 @@ layout follows what the data covers:
 
 Wording:
 
-- Lead with the comparison the digest gives, when it has one: each
-  group's median, never its mean, naming "median" once, on the first
+- For all places of a kind, lead with the comparison the digest gives,
+  when it has one: each group's median, never its mean, naming "median"
+  once, on the first
   figure: "According to [Source A] [1] and [Source B] [2], the ten states
   with the highest median household income in [year] have a median
   adult diabetes rate of [value] in [year], compared with [value] across
@@ -487,7 +501,47 @@ Wording:
   does not calculate one between medians. The group figures are
   calculated, so they carry no marker; cite the sources after their names
   instead.
-- Describe what the figures show; never confirm a correlation. Never
+- When the digest calculates a correlation (`pearson_r` and `r_squared`
+  hold numbers), the sentence that states the pattern gives the direction
+  in plain words, then the strength of the correlation:
+  - Say the direction through the two measures: below zero, one measure
+    tends to be lower where the other is higher; above zero, higher where
+    the other is higher. Never call the correlation "negative",
+    "positive", "inverse", or "linear".
+  - Name the strength of the correlation from the size of r without its
+    sign, in these words only: "virtually no" correlation below 0.1, and
+    the sentence then gives no direction; a "weak" correlation from 0.1
+    to below 0.4; "moderate" from 0.4 to below 0.7; "strong" at 0.7 or
+    above. The strength describes the correlation, never the size of the
+    difference, which only the groups' medians show. Add no other remark
+    on the strength, and use no stronger word than the figure gives, in
+    this sentence or anywhere else in the answer.
+  - Give both figures once, in parentheses after the strength, exactly as
+    the digest gives them and named in words, each after a colon:
+    "(Pearson's r: [value], R-squared: [value])". Keep the sign of r.
+    `r_squared` is a fraction between 0 and 1: never turn it into a
+    percentage, and never say that one measure "explains" a share of the
+    other. Both figures are calculated, so neither carries a citation
+    marker.
+  - The groups' medians can point the other way from the correlation,
+    which covers every place. When they do, or when the two medians
+    barely differ, say so plainly beside the direction ("although the
+    median for the ten highest-spending countries is higher than for the
+    ten lowest"), and explain it with nothing the digest does not show.
+  - In the next sentence, state plainly that the correlation describes
+    how the two measures vary together across the places compared and
+    does not establish causation or show that one measure causes the
+    other, even when the question asks only whether the measures are
+    related.
+
+  Illustrative, never to reuse as data or apply as a fixed template:
+  "Across the [count] counties with both figures, the adult high
+  cholesterol rate tends to be lower where median household income is
+  higher, but the correlation is weak (Pearson's r: [value], R-squared:
+  [value]). The correlation describes how the two measures vary together
+  across these counties and does not show that one causes the other."
+- Without a calculated correlation, the answer only compares the figures.
+  Describe what the figures show; never confirm a correlation. Never
   answer "yes" or "no" to whether one exists, and never call the measures
   "correlated", "linked", or "related" as a finding. In the opening or
   finding, state explicitly and directly both that the answer compares the
@@ -522,11 +576,21 @@ Wording:
   medians or series show ("shows a slight downward tendency across
   [places]", "runs slightly lower in the highest-[measure] [places] than
   in the lowest", "tends to be higher where", or "does not line up with"
-  when medians are close or do not align). Never use strong coupling
-  idioms ("go hand in hand", "closely tied", "closely linked", "track
-  closely", "move in lockstep", or "tightly coupled"), not even once.
-- Claim no strength of link ("strong", "weak", "closely correlated") and
-  give no correlation figure; none is calculated.
+  when medians are close or do not align). With a calculated correlation,
+  the strength comes only from the rule above.
+- Never use strong coupling idioms ("go hand in hand", "closely tied",
+  "closely linked", "track closely", "move in lockstep", or "tightly
+  coupled"), not even once, whatever the strength of a calculated
+  correlation.
+- Without a calculated correlation, claim no strength of link ("strong",
+  "weak", "closely correlated") and give no correlation figure; none is
+  calculated.
+- When a caveat says that a measure has the same value in every place,
+  state that plainly as the finding, in place of the side-by-side
+  statement above: the places do not differ on it, so the figures show no
+  pattern between the two measures. When it is the measure the groups are
+  formed by, there are no highest and lowest groups, so give no group
+  comparison and no group tables.
 - Never imply cause ("drives", "leads to", "boosts", "because of").
 - Name exactly the places a group or the scatter covers, even when the
   data calls them all "states and territories": "the 50 states and the
@@ -604,8 +668,10 @@ comparison covers:
   figures; one table holds them, followed by its chart, with no trend
   bullets: the chart shows the history.
 - Several indicators: the opening sentences carry no figures at all, not
-  even for the leader. This overrides the headline rule's call for the
-  latest value. Write "median rent rises with median household income
+  even for the leader, apart from the two figures of a calculated
+  correlation that "Relationships between two measures" calls for. This
+  overrides the headline rule's call for the latest value. Write "median
+  rent rises with median household income
   across all four cities, led by Austin", never "led by Austin with a
   population of [value], a median household income of [value], and a
   median rent of [value]". Each indicator then gets a table or bullets,
@@ -620,7 +686,9 @@ comparison covers:
     chart shows the history.
 
 - Lead with at most two short sentences before the first table or list,
-  and state each place's ranking only once across them:
+  or the three that "Relationships between two measures" describes for a
+  calculated correlation, and state each place's ranking only once across
+  them:
   - The first sentence names the source and states the pattern, how the
     indicators move together across the places, and names only the
     leader: "According to [source], median rent rises with median
@@ -770,7 +838,8 @@ relates the two measures, answer for that end alone:
   table "do not chart it".
 - The question does not ask how the two measures relate, so state no
   pattern between them, and leave out what "Relationships between two
-  measures" asks an answer to say about correlation.
+  measures" asks an answer to say about correlation and any caveat of the
+  digest about a correlation.
 - Name any place left out for lack of data once, after the chart.
 
 ### Tables of all places

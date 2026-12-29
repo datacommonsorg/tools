@@ -16,6 +16,7 @@
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, get_args
 
@@ -25,6 +26,7 @@ from google import genai
 from pydantic import TypeAdapter
 
 from narratives_agent import config
+from narratives_agent.analytics.metrics import RelationMetrics
 from narratives_agent.config import pin_current_date, strip_prompt_comments
 from narratives_agent.config_model import AgentConfig
 from narratives_agent.gemini import client as gemini_client
@@ -1074,8 +1076,90 @@ def test_default_synthesis_prompt_allows_non_causation_scope_statements() -> (
         "comparison answer places in its opening or finding (that comparing "
         "the figures or histories side by side does not measure a "
         "statistical correlation or establish causation) describes the "
-        "figures, not the system, and is such a required scope statement."
+        "figures, not the system, and is such a required scope statement. "
+        "So is the statement that a calculated correlation does not "
+        "establish causation."
     ) in guidance
+
+
+def test_contracts_align_on_calculated_correlation_rules() -> None:
+    # Test: Cross-layer contract alignment for `pearson_r` and `r_squared`.
+    # Situation: `RelationMetrics`, the `relate_cohorts` row of `discovery.md`,
+    #   and the relationship and comparison sections of `synthesis.md`.
+    # Expectation: All three reference `pearson_r` and `r_squared`; synthesis
+    #   enforces plain direction (banning statistical jargon), the four
+    #   strength bands, parenthetical formatting with fractional R-squared and
+    #   no citations, non-causation, constant-measure handling, gating of
+    #   non-correlation rules (with no unconditional ban), and the named-place
+    #   opening carve-out without lifting the ten-row table cap.
+    assert {"pearson_r", "r_squared"} <= {
+        field.name for field in fields(RelationMetrics)
+    }
+
+    (relate_row,) = [
+        line
+        for line in load_prompt_contract("discovery").splitlines()
+        if line.startswith("| `relate_cohorts` |")
+    ]
+    assert "`pearson_r`" in relate_row and "`r_squared`" in relate_row
+
+    contract = load_prompt_contract("synthesis")
+    relationships = _flatten_synthesis_section(
+        contract, "Relationships between two measures"
+    )
+    comparisons = _flatten_synthesis_section(
+        contract, "Comparing several places"
+    )
+
+    for token in (
+        "`pearson_r`",
+        "`r_squared`",
+        "ten or more places",
+        (
+            'Never call the correlation "negative", "positive", "inverse", '
+            'or "linear".'
+        ),
+        (
+            '"virtually no" correlation below 0.1, and the sentence then '
+            "gives no direction"
+        ),
+        (
+            'a "weak" correlation from 0.1 to below 0.4; "moderate" from 0.4 '
+            'to below 0.7; "strong" at 0.7 or above.'
+        ),
+        '"(Pearson\'s r: [value], R-squared: [value])"',
+        (
+            "`r_squared` is a fraction between 0 and 1: never turn it into a "
+            'percentage, and never say that one measure "explains" a share '
+            "of the other."
+        ),
+        "Both figures are calculated, so neither carries a citation marker.",
+        "The groups' medians can point the other way from the correlation",
+        (
+            "does not establish causation or show that one measure causes "
+            "the other"
+        ),
+        "whatever the strength of a calculated correlation",
+        "No correlation figure or test is calculated for fewer than ten places",
+        (
+            "- Without a calculated correlation, the answer only compares "
+            "the figures."
+        ),
+        "- Without a calculated correlation, claim no strength of link",
+        (
+            "When it is the measure the groups are formed by, there are no "
+            "highest and lowest groups"
+        ),
+    ):
+        assert token in relationships
+    assert "never a correlation: no correlation figure" not in relationships
+    assert "linear correlation" not in relationships
+
+    assert (
+        "apart from the two figures of a calculated correlation" in comparisons
+    )
+    assert "or the three that" in comparisons
+    assert "ten rows at most" in comparisons
 
 
 def test_one_end_of_a_cross_variable_ranking_is_answered_alone() -> None:
@@ -1108,7 +1192,7 @@ def test_one_end_of_a_cross_variable_ranking_is_answered_alone() -> None:
     assert (
         "state no pattern between them, and leave out what "
         '"Relationships between two measures" asks an answer to say about '
-        "correlation"
+        "correlation and any caveat of the digest about a correlation."
     ) in flattened
     assert (
         "the question asks for that variable in one end of the ranking "
@@ -1307,7 +1391,8 @@ def test_prompts_carry_no_conflicting_instructions() -> None:
     #   exploratory answers follow the per-indicator block shape; and a
     #   comparison of several indicators names its source in the rule for
     #   its first sentence and in the worked example, as the headline rule
-    #   asks.
+    #   asks. No rule or directive still says without condition that no
+    #   correlation is calculated or that no strength may be claimed.
     flattened = " ".join(load_prompt_contract("synthesis").split())
     directives = " ".join(
         directive.synthesis
@@ -1341,6 +1426,10 @@ def test_prompts_carry_no_conflicting_instructions() -> None:
         "income across the four cities, led by [city A]."
     ) in flattened
     assert "Rents rise with household incomes" not in flattened
+    assert "no correlation figure or test is calculated. The same" not in (
+        flattened
+    )
+    assert "Claim no strength of association and no cause" not in directives
 
 
 # The spelled-out chart caps the contracts may state, and their ordinals.
@@ -1456,7 +1545,11 @@ def test_synthesis_contract_keeps_parts_tables_and_labels_accurate() -> None:
         "in a count"
     ) in flattened
     assert "### Tables of all places" in contract
-    assert "the ten-row limit does not apply" in flattened
+    assert (
+        "The table lists every place the digest gives a figure for, however "
+        "many, in the order of the indicator the question leads with; the "
+        "ten-row limit does not apply."
+    ) in flattened
     assert "Never work out a missing figure from the others" in flattened
     assert "The ten highest include eight states." not in flattened
     assert "never `**Long-term trend:**` for both" in flattened

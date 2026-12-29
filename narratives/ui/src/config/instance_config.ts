@@ -98,7 +98,7 @@ export const DEFAULT_INSTANCE_CONFIG: Readonly<InstanceConfig> = {
       },
       {
         title: 'About this tool',
-        body: 'Gemini synthesizes data overviews from indicators available in the Data Commons Knowledge Graph, covering historical trends, rankings, regional comparisons, and breakdowns of totals. It calculates basic descriptive figures (such as medians, highs, lows, and changes over time) rather than running regressions, correlation tests, or custom data groupings. It does not offer opinions, policy analysis, or forecasts, and coverage depends on what agencies publish and which releases have been added to the graph so far. Please verify AI-generated summaries against the linked source records.',
+        body: 'Gemini synthesizes data overviews from indicators available in the Data Commons Knowledge Graph, covering historical trends, rankings, regional comparisons, and breakdowns of totals. It calculates basic descriptive figures (such as medians, highs, lows, and changes over time) rather than running regressions or custom data groupings. It does not offer opinions, policy analysis, or forecasts, and coverage depends on what agencies publish and which releases have been added to the graph so far. Please verify AI-generated summaries against the linked source records.',
       },
     ],
     sources: {
