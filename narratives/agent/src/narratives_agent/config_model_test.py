@@ -534,34 +534,53 @@ def test_the_classify_level_is_raised_to_what_the_model_accepts(
     )
 
 
+_VERTEX_MODEL_PATH = "projects/p/locations/eu/publishers/google/models/"
+
+
 @pytest.mark.parametrize(
-    ("model", "expected"),
+    ("configured", "expected", "is_decision", "is_warned"),
     [
-        ("gemini-decision-2", True),
+        ("gemini-decision-2", "gemini-decision-2", True, False),
         (
-            "projects/p/locations/global/publishers/google/models/"
-            "gemini-decision-2",
+            f"{_VERTEX_MODEL_PATH}gemini-decision-3",
+            GeminiConfig.classify_model,
+            False,
             True,
         ),
-        ("gemini-3.5-flash-lite", False),
-        ("custom-gemini-decision-2", False),
+        (
+            f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
+            f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
+            False,
+            False,
+        ),
+        ("custom-gemini-decision-2", "custom-gemini-decision-2", False, False),
     ],
-    ids=[
-        "bare",
-        "vertex_path",
-        "flash_lite",
-        "non_prefix",
-    ],
+    ids=["bare", "decision_path", "generative_path", "non_prefix"],
 )
-def test_is_decision_model_matches_the_final_segment_prefix(
-    model: str, expected: bool
+def test_a_decision_classify_model_is_accepted_only_as_a_bare_id(
+    caplog: pytest.LogCaptureFixture,
+    configured: str,
+    expected: str,
+    is_decision: bool,
+    is_warned: bool,
 ) -> None:
-    # Test: Decisions API model detection in `is_decision_model`.
-    # Situation: `model` is a bare name or Vertex AI resource path for a
-    #   `gemini-decision-*` model or a non-decision model.
-    # Expectation: Returns `True` only when the final path segment begins with
-    #   `"gemini-decision-"`.
-    assert is_decision_model(model) is expected
+    # Test: Decisions API model names in `parse_agent_config` and
+    #   `is_decision_model`.
+    # Situation: `gemini.classify_model` is a bare `gemini-decision-*` ID, a
+    #   Vertex AI resource path for a decision model or for a generative
+    #   model, or a bare name that only contains the decision prefix.
+    # Expectation: The decision model path is replaced by the default with
+    #   one warning naming `gemini.classify_model`, and every other name is
+    #   kept. `is_decision_model` matches only the configured name that
+    #   begins with `"gemini-decision-"`.
+    with caplog.at_level(logging.WARNING):
+        parsed = parse_agent_config({"gemini": {"classify_model": configured}})
+
+    assert parsed.gemini.classify_model == expected
+    assert is_decision_model(configured) is is_decision
+    assert ["'gemini.classify_model'" in w for w in _warnings(caplog)] == (
+        [True] if is_warned else []
+    )
 
 
 def test_the_clamp_never_lowers_a_level() -> None:

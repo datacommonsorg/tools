@@ -51,7 +51,7 @@ DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_CLASSIFY_MODEL = "gemini-decision-2"
 DEFAULT_GEMINI_CLARIFICATION_MODEL = "gemini-3.5-flash-lite"
 
-# Final path-segment prefix identifying Gemini Decisions API models.
+# Prefix of the model IDs that the Gemini Decisions API serves.
 _DECISION_MODEL_PREFIX = "gemini-decision-"
 
 # Thinking level of the tool loop and synthesis when agent-config.json omits
@@ -173,11 +173,11 @@ _THINKING_LEVEL_ORDER = (
 def is_decision_model(model: str) -> bool:
     """Reports whether `model` routes to the Gemini Decisions API.
 
-    `model` may be a bare name or a `models/` or Vertex AI resource path;
-    only its final path segment is matched against `_DECISION_MODEL_PREFIX`.
+    Only a bare model ID matches. The Decisions API rejects a `models/` or
+    Vertex AI resource path, so `parse_agent_config` replaces one that names
+    a decision model before it reaches a caller.
     """
-    name = model.rsplit("/", 1)[-1]
-    return name.startswith(_DECISION_MODEL_PREFIX)
+    return model.startswith(_DECISION_MODEL_PREFIX)
 
 
 def _lowest_thinking_level(model: str) -> types.ThinkingLevel:
@@ -415,6 +415,29 @@ def _read_model_name(section: Mapping[str, Any], key: str, default: str) -> str:
     return default
 
 
+def _read_classify_model(section: Mapping[str, Any]) -> str:
+    """Returns the model name under `gemini.classify_model`, or the default.
+
+    The Decisions API accepts a model only as a bare ID and does not read a
+    project or location from the name. A `models/` or Vertex AI resource
+    path whose final segment is a decision model is therefore reported and
+    replaced by the default, like a blank name.
+    """
+    default = GeminiConfig.classify_model
+    name = _read_model_name(section, "classify_model", default)
+    model_id = name.rsplit("/", 1)[-1]
+    if model_id != name and is_decision_model(model_id):
+        logger.warning(
+            "Agent configuration key %r names a Decisions API model by "
+            "resource path, and the Decisions API accepts only a bare model "
+            "ID; using %r",
+            "gemini.classify_model",
+            default,
+        )
+        return default
+    return name
+
+
 def _read_bool(
     section: Mapping[str, Any], section_key: str, key: str, default: bool
 ) -> bool:
@@ -613,9 +636,7 @@ def parse_agent_config(document: Mapping[str, Any]) -> AgentConfig:
     prompts = _read_section(document, "prompts")
     return AgentConfig(
         gemini=GeminiConfig(
-            classify_model=_read_model_name(
-                gemini, "classify_model", GeminiConfig.classify_model
-            ),
+            classify_model=_read_classify_model(gemini),
             clarification_model=_read_model_name(
                 gemini,
                 "clarification_model",
