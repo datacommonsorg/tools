@@ -791,6 +791,51 @@ remove the variable to return control to `agent-config.json`.
   `--build-arg BUILD_SHA=...` or as a runtime environment variable) surfaced in
   debug reports to identify the deployed revision.
 
+### Logging conversation text (`telemetry.content`)
+
+By default, the structured log records and the spans of a deployment do not
+hold conversation text. To also log the text of each chat turn, set
+`telemetry.content` to `"included"` in `config/agent-config.json`:
+
+```json
+{
+  "telemetry": {
+    "content": "included"
+  }
+}
+```
+
+- `excluded` (the default): the server does not write conversation text to a
+  structured record.
+- `included`: when a chat turn ends, the server also writes one
+  `chat_turn_content` record with the user's query and the text of the answer
+  that it sent to the browser (see
+  [The `chat_turn_content` record](#the-chat_turn_content-record)). The
+  `chat_turn` record stays the same in both modes.
+
+The agent reads this value at startup, so apply a change with
+`./deploy.sh --config-only --restart`. A `telemetry` value that is not an
+object, or a `telemetry.content` that is not one of the two modes, is logged
+as an error and resolves to `excluded`. The server does not read any
+environment variable to override this value, so conversation text is logged
+only when the configuration file enables it.
+
+With `included`, user queries and answers are stored in Cloud Logging and in
+every destination that a log sink routes the record to. The operator of the
+deployment is responsible for who can read those logs and how long they are
+kept. To route or retain the two records separately, match `jsonPayload.event`
+exactly:
+
+```text
+jsonPayload.event="chat_turn"
+jsonPayload.event="chat_turn_content"
+```
+
+Use the `=` operator. The substring operator (`jsonPayload.event:"chat_turn"`)
+also matches `chat_turn_content`. Before setting `included`, check the filter
+of each existing sink that receives `chat_turn` records, such as a BigQuery
+sink for usage metrics.
+
 ### Tearing down a deployment
 
 To destroy all Terraform-managed resources for the instance:
@@ -906,8 +951,9 @@ jsonPayload.event="chat_turn" AND jsonPayload.outcome_reason=("model_armor_unava
 
 For further diagnostics, inspect the Cloud Run service logs. The server
 writes structured JSON entries to stdout, each on one line. The `chat_turn`,
-`transcript_rejected`, `daily_token_budget`, and `hourly_token_budget` records
-start with the keys `severity`, `message`, `event`, and `schema_version`.
+`chat_turn_content`, `transcript_rejected`, `daily_token_budget`, and
+`hourly_token_budget` records start with the keys `severity`, `message`,
+`event`, and `schema_version`.
 `event` names the kind of entry. `schema_version` changes when a key of that
 entry is renamed or removed, or when the type or the meaning of a key changes.
 Adding a key does not change it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
@@ -917,10 +963,14 @@ Adding a key does not change it. When `DAILY_TOKEN_BUDGET_PER_INSTANCE` or
 `state: "exhausted"` at 100%, debounced independently per rolling window,
 described in [Gemini token budgets](#gemini-token-budgets-optional)).
 
-Structured records and spans do not hold conversation text. They never hold
-the user's query, the answer, the model's thoughts, tool arguments, tool
-results, chart titles, or the display names of variables, places, or sources.
-Every string in an entry is a code that the server defines, an identifier that
+Structured records and spans do not hold conversation text, with one
+exception: the `chat_turn_content` record, which the server writes only when
+`telemetry.content` is `"included"` (see
+[Logging conversation text](#logging-conversation-text-telemetrycontent)).
+Every other record and every span never holds the user's query, the answer,
+the model's thoughts, tool arguments, tool results, chart titles, or the
+display names of variables, places, or sources. Every string in such an entry
+is a code that the server defines, an identifier that
 the server creates, a configured model name, the build SHA, a validated Vertex
 AI traffic-tier code, the ID of an analysis step (`s1`, `s2`, and so on), or a
 verified Data Commons identifier (DCID), facet ID, place type, or observation
@@ -932,9 +982,12 @@ The server therefore keeps every `chat_turn` record at 14 KiB or less. When
 a record would be longer, the server drops items from the ends of its lists
 and names the shortened lists in `truncated_lists` (see the note on
 `truncated_lists` below). The part of a record outside those lists is about
-2 KiB at most, so the limit holds for every turn. If a structured record of
-another kind is longer than 14 KiB, the server writes it anyway and logs a
-warning with the name of the record and the size of the line.
+2 KiB at most, so the limit holds for every turn. The server also keeps
+every `chat_turn_content` record at 14 KiB or less, by shortening its text
+(see [The `chat_turn_content` record](#the-chat_turn_content-record)). If a
+structured record of another kind is longer than 14 KiB, the server writes it
+anyway and logs a warning with the name of the record and the size of the
+line.
 
 #### Application log entries
 
@@ -1237,6 +1290,61 @@ More detail on some keys:
   `charts_emitted`, and `charts_rejected` keep their values. A count that is
   larger than its list, together with the name of the list in
   `truncated_lists`, means that the server left items out for size.
+
+#### The `chat_turn_content` record
+
+When `telemetry.content` is `"included"`, the server writes one
+`chat_turn_content` record (`schema_version` 1) directly after the
+`chat_turn` record of a turn. It writes the record for turns that complete,
+turns that the server refuses after loading its configuration, turns that
+fail, and turns that the client cancels. It does not write the record for a
+turn that ends before the server loads its configuration: a turn that ends
+because chat is disabled or because an instance's daily or hourly token
+budget is exhausted, and a turn that fails because the configuration is
+missing. The `chat_turn` record of such a turn is still written.
+
+| Key | Type | Value |
+| :--- | :--- | :--- |
+| `severity` | string | `INFO` |
+| `message` | string | `chat turn content` |
+| `event` | string | `chat_turn_content` |
+| `schema_version` | integer | `1` |
+| `turn_id` | string | `turn_id` of the turn's `chat_turn` record |
+| `conversation_id` | string | `conversation_id` of that record |
+| `turn_index` | integer | `turn_index` of that record |
+| `query` | string | The user's query |
+| `answer_text` | string or null | Text of the answer |
+| `title` | string or null | Title of the answer |
+| `chart_titles` | list of strings | Titles of the charts in the answer |
+| `follow_up_questions` | list of strings | Follow-up questions |
+| `is_content_truncated` | boolean | Whether the server shortened the text |
+
+More detail on some keys:
+
+- **Scope:** The record holds only text of the current turn that the server
+  sent to the browser, and the user's query. It does not hold the model's
+  thoughts, a prompt, an earlier turn or the conversation summary, tool
+  arguments, tool results, or the message of a refusal or an error.
+- **`answer_text`:** The value is the text blocks of the answer joined by
+  blank lines, without the title line and the chart blocks, or the
+  clarification question. On a turn that fails or is canceled part-way
+  through the answer, it holds the blocks that the server had sent. It is
+  `null` when the server did not send any answer text, and `""` when the
+  server shortened it to empty for size.
+- **`title`:** The value is `null` on a turn without a title (see
+  `title_outcome` in the `chat_turn` record), and `""` when the server
+  shortened it to empty for size.
+- **`is_content_truncated`:** The record has a size limit of its own, so its
+  text does not shorten the lists of the `chat_turn` record. When the line
+  would be longer than 14 KiB, the server shortens `answer_text`, then
+  `follow_up_questions`, then `chart_titles`, then `title`, and `query`
+  last, and it empties one before it shortens the next. A text loses whole
+  characters from its end, and a list loses whole items from its end. The
+  value is `true` only when at least one of them lost text. The line escapes
+  each character outside ASCII as 6 bytes, or 12 bytes for a character
+  outside the Basic Multilingual Plane such as an emoji. A record therefore
+  holds about 14,000 characters of ASCII text, or about 2,300 characters of
+  text in a non-Latin script.
 
 #### The `transcript_rejected` record
 

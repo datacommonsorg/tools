@@ -112,7 +112,10 @@ and each line is one JSON object with a Cloud Logging `severity`.
 `logging_setup.py` writes the application log entries, which are the records
 of the `logging` module and include Uvicorn's error and access logs.
 `telemetry.py` writes the structured records (`chat_turn`,
-`transcript_rejected`, and `daily_token_budget`) and the spans.
+`transcript_rejected`, and `daily_token_budget`) and the spans. When
+`telemetry.content` in `agent-config.json` is `"included"`, it also writes
+a `chat_turn_content` record with the user-visible text of each turn, as a
+line of its own beside the turn's `chat_turn` record.
 `configure_logging` runs when Uvicorn imports `server/app.py`. Uvicorn has
 applied its own logging configuration by then, and `create_app()` has not
 run yet, so the records that `create_app()` logs are JSON entries too. See

@@ -21,7 +21,10 @@ payloads, user identifiers, or client IP addresses. The identifiers that it
 records are the turn ID and the conversation ID, which the server creates
 from random bytes, and the Data Commons identifiers in the `chat_turn`
 record. The server takes each of those from a fetched table that returned
-rows.
+rows. The one record with conversation text is the opt-in
+`chat_turn_content` record. `workflows/content_record.py` builds it, and
+the agent loop writes it through this module only when `telemetry.content`
+is `"included"`.
 
 This module writes two streams of output, each formatted as one JSON object
 per line on stdout so Cloud Logging parses every line as a structured entry.
@@ -30,9 +33,9 @@ google-genai instrumentations and from `TurnTelemetry`. Spans are serialized by
 `format_span`, which keeps only allowlisted attribute keys so that an
 instrumentation that records a URL, a client address, or message text cannot
 leak it regardless of its own configuration. The second stream consists of
-structured JSON records written to stdout: `chat_turn`, `transcript_rejected`,
-`daily_token_budget`, and `hourly_token_budget` records, each a frozen
-dataclass extending `StructuredRecord` and serialized by
+structured JSON records written to stdout: `chat_turn`, `chat_turn_content`,
+`transcript_rejected`, `daily_token_budget`, and `hourly_token_budget`
+records, each a frozen dataclass extending `StructuredRecord` and serialized by
 `serialize_record_json`. A third stream, the application log entries, is
 written by `logging_setup.py`, which also holds the stdout line handler and the
 line size limit that this module uses.
