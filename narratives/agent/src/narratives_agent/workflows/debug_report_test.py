@@ -1274,9 +1274,9 @@ def test_iter_debug_report_json_adds_table_rows_in_batches(
     #   5 rows, an empty fetched table, and a derived table of 1 row, or no
     #   tables.
     # Expectation: The JSON is compact. With rows enabled, each table has
-    #   every row under `rows` (`[]` for the empty table). With rows disabled,
-    #   no table has a `rows` key. Apart from `rows`, the JSON equals
-    #   `report.to_dict()`.
+    #   every row under `rows` (`[]` for the empty table), emitted in batches
+    #   of at most 2 rows. With rows disabled, no table has a `rows` key.
+    #   Apart from `rows`, the JSON equals `report.to_dict()`.
     monkeypatch.setattr(
         "narratives_agent.workflows.debug_report.DEBUG_ROW_BATCH_SIZE", 2
     )
@@ -1295,7 +1295,15 @@ def test_iter_debug_report_json_adds_table_rows_in_batches(
             record.cache.store_fetched(entry)
     report = build_debug_report(record, include_table_rows=include_table_rows)
 
-    text = "".join(iter_debug_report_json(report))
+    chunks = list(iter_debug_report_json(report))
+    if include_table_rows and row_counts:
+        batch_sizes = [
+            len(json.loads(f"[{chunk.lstrip(',')}]"))
+            for chunk in chunks
+            if '"place_dcid"' in chunk
+        ]
+        assert batch_sizes == [2, 2, 1, 1]
+    text = "".join(chunks)
 
     payload = json.loads(text)
     assert text == json.dumps(payload, separators=(",", ":"))

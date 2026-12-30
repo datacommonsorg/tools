@@ -462,7 +462,8 @@ How the stream ends:
   `DEBUG_REPORT_TABLES` is enabled on the server and the request sets
   `"debug_tables": true`, the server includes every cached table's rows under
   `"rows"` (each row carries `place_dcid`, `place_name`, `date`, and `value`,
-  and an empty 0-row table serializes `"rows": []`).
+  and an empty 0-row table serializes `"rows":[]`). The `debug_report` frame
+  is encoded as compact JSON.
 
 ## Stateless multi-turn conversations
 

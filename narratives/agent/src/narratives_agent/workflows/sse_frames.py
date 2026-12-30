@@ -15,7 +15,8 @@
 
 These types are the SSE contract the browser consumes. Each frame type names
 its SSE `event` and builds its JSON `data` payload in `payload`, which the
-chat route serializes with `json.dumps`. Frames are constructed with keyword
+chat route serializes with `json.dumps` (except `DebugReportFrame`, which it
+serializes with `iter_debug_report_json`). Frames are constructed with keyword
 arguments only, because several carry adjacent string fields whose swap would
 type-check and change the wire. The serialized form must match the SSE table
 in `docs/architecture.md`, including which keys a payload carries: a key that

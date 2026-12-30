@@ -802,8 +802,9 @@ remove the variable to return control to `agent-config.json`.
   concurrency (for example, 1 to 2 concurrent requests per `2Gi` instance, or
   `4Gi` for parallel evaluation workers). The server encodes the rows in
   batches in a worker thread, so other streams on the instance are paused only
-  briefly. The encode is not canceled when the client disconnects. It runs to
-  completion and holds its memory until then.
+  briefly. If the client disconnects during encoding, the worker thread stops
+  at the next batch boundary or before joining the final frame, so it finishes
+  at most the batch or join already in progress.
 
 ### Tearing down a deployment
 

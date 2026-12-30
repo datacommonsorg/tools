@@ -29,11 +29,11 @@ Verifies that:
 4. A heartbeat frame is sent while the turn is idle.
 5. A client disconnect cancels the turn before the response ends, under ASGI
    spec 2.3 and 2.4, without relying on the garbage collector.
-6. Optional `debug` and `debug_tables` flags are validated and forwarded to
-   `run_turn`.
+6. The optional `debug` flag is validated and forwarded to `run_turn`, and the
+   optional `debug_tables` flag is forwarded with a `False` default.
 7. `DebugReportFrame` payloads are sent as compact pre-encoded SSE bytes
-   matching `ServerSentEvent.encode()`, and a frame that cannot be serialized
-   is omitted.
+   matching `ServerSentEvent.encode()`, encoding stops between chunks when the
+   stream is canceled, and a frame that cannot be serialized is omitted.
 """
 
 import asyncio
@@ -41,6 +41,7 @@ import gc
 import json
 import logging
 import re
+import threading
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from typing import Any
@@ -700,6 +701,7 @@ def test_invalid_debug_flag_returns_422_before_running_turn(
     ("fields", "expected"),
     [
         pytest.param({"debug_tables": True}, True, id="present"),
+        pytest.param({"debug_tables": False}, False, id="false"),
         pytest.param({}, False, id="omitted"),
     ],
 )
@@ -707,9 +709,10 @@ def test_debug_tables_flag_is_forwarded_to_run_turn(
     turn: _Turn, client: TestClient, fields: dict[str, bool], expected: bool
 ) -> None:
     # Test: Forwarding of the debug_tables flag to run_turn.
-    # Situation: A chat request sets "debug_tables": True or omits the field.
-    # Expectation: run_turn receives request_debug_tables=True when the field
-    #   is set and False when it is omitted.
+    # Situation: A chat request sets "debug_tables" to True or False, or omits
+    #   the field.
+    # Expectation: run_turn receives the matching boolean, defaulting to False
+    #   when omitted.
     response = client.post(
         "/agent/chat/stream", json={"message": "Hello", **fields}
     )
@@ -983,6 +986,68 @@ def test_debug_report_serialization_error_logs_and_finishes_stream_cleanly(
     )
     assert any(
         "Failed to serialize debug_report frame" in record.getMessage()
+        and "turn-bad-debug" in record.getMessage()
         and record.exc_info is not None
         for record in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_closing_turn_events_stops_debug_report_encoding_between_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: Cooperative cancellation of `DebugReportFrame` worker encoding.
+    # Situation: A turn emits a `DebugReportFrame`, and the chunk generator
+    #   pauses while the caller cancels `_turn_events`.
+    # Expectation: `_turn_events` sets the cancellation event so the worker
+    #   stops without pulling the third chunk.
+    report = build_debug_report(
+        TurnRecord(telemetry=TurnTelemetry(turn_id="turn-cancel-debug"))
+    )
+    entered = threading.Event()
+    proceed = threading.Event()
+    finished = threading.Event()
+    yielded: list[str] = []
+
+    def slow_chunks(_report: object) -> Iterator[str]:
+        try:
+            yielded.append("first")
+            yield '{"a":1'
+            entered.set()
+            assert proceed.wait(timeout=2)
+            yielded.append("second")
+            yield ',"b":2'
+            yielded.append("third")
+            yield "}"
+        finally:
+            finished.set()
+
+    async def turn_with_debug_report(
+        transcript: Transcript,
+        emit: Emit,
+        *,
+        request_debug: bool = False,
+        request_debug_tables: bool = False,
+    ) -> None:
+        emit(DebugReportFrame(report=report))
+
+    monkeypatch.setattr(chat, "run_turn", turn_with_debug_report)
+    monkeypatch.setattr(chat, "iter_debug_report_json", slow_chunks)
+
+    events = chat._turn_events(_make_transcript())
+
+    async def read_first() -> object:
+        return await anext(events)
+
+    reader = asyncio.create_task(read_first())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        await events.aclose()
+    finally:
+        proceed.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+
+    assert yielded == ["first", "second"]

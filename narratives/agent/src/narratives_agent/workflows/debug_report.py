@@ -604,7 +604,8 @@ def iter_debug_report_json(report: DebugReport) -> Iterator[str]:
     """Yields the report as compact JSON text, with table rows in batches.
 
     The JSON is `report.to_dict()` with `tables` as the last key and a `rows`
-    array on each table that has rows. Each encoder call covers at most
+    array on each table that has rows. Yielded chunks are single-line ASCII
+    JSON with no raw line breaks. Each encoder call covers at most
     `DEBUG_ROW_BATCH_SIZE` rows and holds the GIL until it returns, so a
     worker thread that joins the chunks blocks the event loop for one batch
     at a time.
@@ -613,7 +614,9 @@ def iter_debug_report_json(report: DebugReport) -> Iterator[str]:
         TypeError: A value cannot be represented in JSON.
         ValueError: A float is not finite.
     """
-    encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
+    encoder = json.JSONEncoder(
+        separators=(",", ":"), allow_nan=False, ensure_ascii=True
+    )
     payload = report.to_dict()
     table_payloads = cast("list[JsonValue]", payload.pop("tables"))
     yield encoder.encode(payload)[:-1] + ',"tables":['

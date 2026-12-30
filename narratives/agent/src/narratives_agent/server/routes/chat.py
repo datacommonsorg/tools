@@ -24,6 +24,7 @@ not drop the connection while the turn waits on slow upstream calls.
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -97,19 +98,28 @@ def _heartbeat() -> ServerSentEvent:
     return ServerSentEvent(event="heartbeat", data="{}")
 
 
-def _encode_debug_report_sse(frame: DebugReportFrame, event_id: int) -> bytes:
+def _encode_debug_report_sse(
+    frame: DebugReportFrame, event_id: int, canceled: threading.Event
+) -> bytes:
     """Encodes a debug report frame as the bytes of one SSE event.
 
     Runs in a worker thread. `iter_debug_report_json` encodes table rows in
     batches, so the event loop is blocked for one batch at a time. The JSON
     is single-line ASCII, so framing it with
     `ServerSentEvent.DEFAULT_SEPARATOR` matches `ServerSentEvent.encode()`.
+    Returns `b""` if `canceled` is set before encoding starts, between chunks,
+    or before joining the final bytes.
     """
+    if canceled.is_set():
+        return b""
     sep = ServerSentEvent.DEFAULT_SEPARATOR
     chunks = [f"id: {event_id}{sep}event: {frame.event}{sep}data: ".encode()]
-    chunks.extend(
-        chunk.encode() for chunk in iter_debug_report_json(frame.report)
-    )
+    for chunk in iter_debug_report_json(frame.report):
+        if canceled.is_set():
+            return b""
+        chunks.append(chunk.encode())
+    if canceled.is_set():
+        return b""
     chunks.append(f"{sep}{sep}".encode())
     return b"".join(chunks)
 
@@ -155,13 +165,19 @@ async def _turn_events(
             if isinstance(frame, DebugReportFrame):
                 # `terminal` has already been sent, so a report that cannot
                 # be serialized is logged and omitted.
+                canceled = threading.Event()
                 try:
                     encoded = await asyncio.to_thread(
-                        _encode_debug_report_sse, frame, event_id
+                        _encode_debug_report_sse, frame, event_id, canceled
                     )
                 except TypeError, ValueError:
-                    logger.exception("Failed to serialize debug_report frame")
+                    logger.exception(
+                        "Failed to serialize debug_report frame for turn %s",
+                        frame.report.turn_id,
+                    )
                     continue
+                finally:
+                    canceled.set()
                 yield encoded
             else:
                 yield ServerSentEvent(
