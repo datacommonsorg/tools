@@ -477,6 +477,34 @@ describe('AnswerPanel', () => {
     expect(screen.queryByText('PDF downloaded')).not.toBeNull();
   });
 
+  it('tells the user when the export fails', async () => {
+    // Test: A PDF export that throws.
+    // Situation: The PDF libraries fail to load mid-export.
+    // Expectation: A failure toast shows instead of the success one.
+    vi.mocked(downloadPdf).mockRejectedValueOnce(new Error('chunk failed'));
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockReturnValueOnce(undefined);
+    render(
+      <AnswerPanel
+        turn={buildTurnWithBlocks([
+          { index: 0, type: 'text', markdown: 'France has about 68 million.' },
+        ])}
+        isStreaming={false}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Export PDF' })[0]);
+    });
+
+    expect(
+      screen.getByText('Couldn’t export the PDF. Try again.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('PDF downloaded')).toBeNull();
+    consoleError.mockRestore();
+  });
+
   it('shows the whole card at once under reduced motion', () => {
     // Test: The reveal under `prefers-reduced-motion: reduce`.
     // Situation: The user prefers reduced motion, and a text-only panel

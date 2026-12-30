@@ -46,6 +46,8 @@ import { ChartTile } from '@/src/components/tile_chart';
 import { Toast } from '@/src/components/toast';
 import { Tooltip } from '@/src/components/tooltip';
 import {
+  EXPORT_PDF_FAILURE_MESSAGE,
+  EXPORT_PDF_SUCCESS_MESSAGE,
   formatAnswerHeader,
   SUGGEST_DATASET_LINK_LABEL,
   SUGGEST_DATASET_PROMPT,
@@ -252,9 +254,12 @@ export function AnswerPanel({
   // are the same action in two placements, so they share a busy flag and a
   // single confirmation rather than each raising their own.
   const [exporting, setExporting] = useState(false);
-  // When the last export finished; keys the toast so a repeat export remounts
+  // The last export's outcome. `at` keys the toast so a repeat export remounts
   // it with a fresh dismiss timer.
-  const [exportedAt, setExportedAt] = useState<number | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    at: number;
+    message: string;
+  } | null>(null);
   // Memoized: a fresh object re-renders every chip on any state change here,
   // including the export flags above.
   const numbering = useMemo(
@@ -274,7 +279,13 @@ export function AnswerPanel({
     setExporting(true);
     try {
       await downloadPdf(panelRef.current, turn.title ?? turn.userMessage);
-      setExportedAt(Date.now());
+      setExportNotice({ at: Date.now(), message: EXPORT_PDF_SUCCESS_MESSAGE });
+    } catch (error) {
+      console.error('PDF export failed', error);
+      setExportNotice({
+        at: Date.now(),
+        message: EXPORT_PDF_FAILURE_MESSAGE,
+      });
     } finally {
       setExporting(false);
     }
@@ -398,11 +409,11 @@ export function AnswerPanel({
             <ExportPdfButton onExport={onExport} busy={exporting} />
           )}
         </div>
-        {exportedAt !== null && (
+        {exportNotice !== null && (
           <Toast
-            key={exportedAt}
-            message="PDF downloaded"
-            onDismiss={() => setExportedAt(null)}
+            key={exportNotice.at}
+            message={exportNotice.message}
+            onDismiss={() => setExportNotice(null)}
             returnFocusRef={promptTextareaRef}
           />
         )}
