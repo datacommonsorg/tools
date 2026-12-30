@@ -617,6 +617,41 @@ describe('AnswerPanel', () => {
     expect(screen.getByRole('button', followUp)).not.toBeNull();
   });
 
+  it('offers the vote only on a finished answer with a feedback handler', () => {
+    // Test: Feedback vote gating.
+    // Situation: A revealed answer renders finished with a handler, finished
+    //   without one, and errored with one.
+    // Expectation: Only the finished answer with a handler offers the vote.
+    const blocks: ChatTurn['blocks'] = [
+      { index: 0, type: 'text', markdown: 'France has about 68 million.' },
+    ];
+    const onSubmitFeedback = (): Promise<void> => Promise.resolve();
+    const upVote = { name: 'Useful' };
+
+    const { rerender } = render(
+      <AnswerPanel
+        turn={buildTurnWithBlocks(blocks)}
+        isStreaming={false}
+        onSubmitFeedback={onSubmitFeedback}
+      />,
+    );
+    expect(screen.queryByRole('button', upVote)).not.toBeNull();
+
+    rerender(
+      <AnswerPanel turn={buildTurnWithBlocks(blocks)} isStreaming={false} />,
+    );
+    expect(screen.queryByRole('button', upVote)).toBeNull();
+
+    rerender(
+      <AnswerPanel
+        turn={buildTurnWithBlocks(blocks, { status: 'error' })}
+        isStreaming={false}
+        onSubmitFeedback={onSubmitFeedback}
+      />,
+    );
+    expect(screen.queryByRole('button', upVote)).toBeNull();
+  });
+
   it('opens with the agent title as its h1, visible during the reveal', () => {
     // Test: Intro block.
     // Situation: A streaming answer with an agent title that has not
