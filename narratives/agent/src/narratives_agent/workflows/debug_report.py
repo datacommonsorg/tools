@@ -46,7 +46,10 @@ from narratives_agent.workflows.processing import (
     StepRefusalDiagnostic,
     TimeoutDiagnostic,
 )
-from narratives_agent.workflows.prompt_contracts import load_prompt_contract
+from narratives_agent.workflows.prompt_contracts import (
+    load_decision_questions_raw,
+    load_prompt_contract,
+)
 from narratives_agent.workflows.specification import (
     AnalysisSpecification,
     UnavailableReport,
@@ -706,6 +709,9 @@ def _build_prompt_hashes(config: AgentConfig) -> Mapping[str, str]:
         hashes[f"{addendum}_contract"] = hashlib.sha256(
             load_prompt_contract(addendum).encode("utf-8")
         ).hexdigest()
+    hashes["classify_decisions_contract"] = hashlib.sha256(
+        load_decision_questions_raw().encode("utf-8")
+    ).hexdigest()
     return MappingProxyType(hashes)
 
 

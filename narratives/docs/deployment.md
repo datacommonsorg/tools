@@ -330,14 +330,52 @@ wording, which an override may replace. An override
 in `config/prompts/synthesis.md` should add instance-specific tone, domain, or
 grounding guidance rather than restating the citation or chart-block grammar.
 
-`classify.md` governs the admission phase that runs at the start of every turn
-to decide whether a question is served, refused, or answered with a
-clarification question, and which analytical pattern it follows. The server
-writes a `**Current Date**: YYYY-MM-DD` line before the prompt on every
-request, so an override in `config/prompts/classify.md` should not state the
-date. The server does not append a code-owned contract after `classify.md`.
+The admission phase at the start of every turn dispatches on
+`gemini.classify_model`:
+
+- When `gemini.classify_model` is a bare model ID that starts with
+  `gemini-decision-` (default `gemini-decision-2`), the server calls the
+  Gemini Decisions API with four code-owned classification questions packaged
+  in `workflows/contracts/classify_decisions.json` and does not read
+  `classify.md`. Only when a serviceable query needs disambiguation does it
+  call `gemini.clarification_model` (default `gemini-3.5-flash-lite`) to draft
+  a 1 to 2 sentence plain-text clarifying question.
+- Setting `gemini.classify_model` to a generative model such as
+  `gemini-3.5-flash-lite` switches classification back to the structured-JSON
+  path governed by `classify.md`, providing config-only rollback without a code
+  deploy. On that path, the server writes a `**Current Date**: YYYY-MM-DD` line
+  before `classify.md` on every request, so an override in
+  `config/prompts/classify.md` should not state the date, and the server does
+  not append a code-owned contract after `classify.md`.
+
+Three constraints apply to the Decisions API path:
+
+- **Model name:** The Decisions API accepts a model only as a bare ID, and it
+  does not read a project or a location from the model name. When
+  `gemini.classify_model` holds a decision model name with a path before or
+  after it, such as a `models/` or Vertex AI resource path, the server logs a
+  warning and uses the default `gemini-decision-2`. The other model keys, and
+  a generative `gemini.classify_model`, accept a resource path.
+- **Custom classify prompt:** When a `classify` prompt that differs from the
+  default is configured while `gemini.classify_model` is a decision model, the
+  server logs a warning at startup, because the Decisions API does not read
+  that prompt. To keep classifying with a custom prompt, set
+  `gemini.classify_model` to a generative model.
+- **Vertex AI location:** When the server calls Vertex AI
+  (`GOOGLE_GENAI_USE_VERTEXAI=true`), `GOOGLE_CLOUD_LOCATION` selects the
+  location and defaults to `global`. Vertex AI serves `gemini-decision-2` only
+  at the `global`, `us`, and `eu` locations. At a single-region location such
+  as `us-central1`, every Decisions API call fails with HTTP 403 and each turn
+  ends with `classifier_unavailable`. Set `GOOGLE_CLOUD_LOCATION` to one of
+  the three locations that serve the model. While `gemini-decision-2` is in
+  Preview, it
+  [does not include a data residency commitment](https://docs.cloud.google.com/gemini/platform/models/gemini/decision)
+  at the `us` and `eu` locations. A deployment that needs that commitment for
+  classification should use a generative classify model.
+
 Each LLM stage reads its own model key under `gemini` in `agent-config.json`:
-`gemini.classify_model` (default `gemini-3.5-flash-lite`), and
+`gemini.classify_model` (default `gemini-decision-2`),
+`gemini.clarification_model` (default `gemini-3.5-flash-lite`), and
 `gemini.discovery_model`, `gemini.synthesis_model`, `gemini.follow_up_model`,
 and `gemini.compaction_model` (each defaulting to `gemini-3.8-flash`).
 
@@ -893,8 +931,10 @@ a turn has severity `ERROR` and one of two `outcome_reason` values:
   that Model Armor is available in that region.
 - `classifier_unavailable`: the `classify` Gemini call failed twice, Gemini
   rejected the request permanently (for example, an invalid API key or model
-  name), or the `classify` prompt is empty. The Gemini client logs the
-  upstream error in a separate entry.
+  name, or a Vertex AI location that does not serve the Decisions API model),
+  or the `classify` prompt is empty when `gemini.classify_model` uses a
+  generative model. The Gemini client logs the upstream error in a separate
+  entry.
 
 Use this Cloud Logging filter to find these turns or to alert on them:
 
@@ -1082,25 +1122,26 @@ More detail on some keys:
   held at least one of the six counts, including a count of `0`. `token_calls`
   has one item for each of those calls, unless the server shortened the list
   (see `truncated_lists`). Each item of `token_calls` has `role` (`classify`,
-  `discovery`, `synthesis`, `follow_up`, or `compaction`), `model`,
-  `round_number` (the discovery round, or `null` outside discovery), the same
-  six token counts, and `traffic_type` (the Vertex AI request traffic tier such
-  as `ON_DEMAND` or `PROVISIONED_THROUGHPUT`, or `null` when unavailable,
-  unspecified, or outside Vertex AI). `interrupted_stream_calls` is the number
-  of discovery and synthesis calls that stopped before their end and before any
-  token counts had arrived. Gemini reports the token counts of such a streamed
-  call on the last chunk of the stream, so a call that is cut off does not have
-  counts, and Gemini may still bill it. On Vertex AI, each earlier chunk can
-  carry usage metadata with `traffic_type` and without any of the six counts,
-  and the server does not treat `traffic_type` alone as reported token counts.
-  A call counts when its stream fails after the first chunk, and when the
-  server stops reading it: a chunk does not arrive within the synthesis
-  timeout, the search for data reaches its time limit, or the client
-  disconnects. A request that fails before its first chunk does not count. A
-  call is counted either in `token_calls` or in `interrupted_stream_calls`, and
-  the token totals do not include the calls that were cut off. The `classify`,
-  `follow_up`, and `compaction` calls are not streamed, so the server does not
-  count them here when they time out.
+  `clarification`, `discovery`, `synthesis`, `follow_up`, or `compaction`),
+  `model`, `round_number` (the discovery round, or `null` outside discovery),
+  the same six token counts, and `traffic_type` (the Vertex AI request traffic
+  tier such as `ON_DEMAND` or `PROVISIONED_THROUGHPUT`, or `null` when
+  unavailable, unspecified, or outside Vertex AI). `interrupted_stream_calls`
+  is the number of discovery and synthesis calls that stopped before their end
+  and before any token counts had arrived. Gemini reports the token counts of
+  such a streamed call on the last chunk of the stream, so a call that is cut
+  off does not have counts, and Gemini may still bill it. On Vertex AI, each
+  earlier chunk can carry usage metadata with `traffic_type` and without any of
+  the six counts, and the server does not treat `traffic_type` alone as
+  reported token counts. A call counts when its stream fails after the first
+  chunk, and when the server stops reading it: a chunk does not arrive within
+  the synthesis timeout, the search for data reaches its time limit, or the
+  client disconnects. A request that fails before its first chunk does not
+  count. A call is counted either in `token_calls` or in
+  `interrupted_stream_calls`, and the token totals do not include the calls
+  that were cut off. The `classify`, `clarification`, `follow_up`, and
+  `compaction` calls are not streamed, so the server does not count them here
+  when they time out.
 - **`tool_call_count` and `tool_call_counts`:** `tool_call_counts` has one
   item for each pair of a tool and an actor that occurred, with `tool`,
   `actor`, and `count`, sorted by tool name and then by actor. `actor` is
@@ -1311,7 +1352,12 @@ calls by the model and by the server, as `tool_call_count` in the record, and
 say which actor made a call. Gemini call spans exported by the `google-genai`
 instrumentation also pass through `gen_ai.usage.cache_read.input_tokens` and
 `gen_ai.usage.reasoning.output_tokens` alongside the other allowlisted `gen_ai`
-usage attributes. The span does not carry the turn ID. It shares a trace ID
+usage attributes. The instrumentation does not create a span for a Decisions
+API call, so a classify call on the Decisions API path has no `gen_ai.*`
+attributes. Its latency is included in the `narratives.phase.classify` span
+and in the `classify` entry of `phase_durations` in the `chat_turn` record,
+and its token counts are in `token_calls`. The turn span does not carry the
+turn ID. It shares a trace ID
 with the HTTP request span, and a load balancer log can hold that trace ID next
 to the client's address. With the turn ID on the span, someone could join a
 `chat_turn` record to a client address.

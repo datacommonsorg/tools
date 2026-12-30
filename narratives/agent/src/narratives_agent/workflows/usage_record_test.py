@@ -29,7 +29,7 @@ Verifies that:
 5. The record lists the phase durations in a fixed order and marks
    `processing` as nested. It lists the token counts of each model call
    that reported its role and model, with the role as the same string for
-   each of the five roles. It counts the streamed calls that were cut off
+   each of the six roles. It counts the streamed calls that were cut off
    apart from those calls. It has one tool count for each pair of a tool
    and an actor, sorted by tool name and then by actor.
 6. `tables` and `tables_truncated` record up to 20 non-empty fetched tables
@@ -3039,10 +3039,10 @@ def test_the_record_writes_each_role_as_its_own_string(
     structured_lines: list[str],
 ) -> None:
     # Test: The role of a token call in the written line, for every role.
-    # Situation: A turn made one attributed model call in each of the five
+    # Situation: A turn made one attributed model call in each of the six
     #   roles of `GeminiRole`, in the order of the enum.
-    # Expectation: The line names the roles `classify`, `discovery`,
-    #   `synthesis`, `follow_up`, and `compaction`, in call order.
+    # Expectation: The line names the roles `classify`, `clarification`,
+    #   `discovery`, `synthesis`, `follow_up`, and `compaction`, in call order.
     record = _make_record()
     counts = TokenCounts(prompt=1, candidates=1, thoughts=1, total=3)
     for role in GeminiRole:
@@ -3054,6 +3054,7 @@ def test_the_record_writes_each_role_as_its_own_string(
     assert isinstance(token_calls, list)
     assert [call["role"] for call in token_calls if isinstance(call, dict)] == [
         "classify",
+        "clarification",
         "discovery",
         "synthesis",
         "follow_up",
@@ -3768,15 +3769,15 @@ def _make_largest_turn(
     """Builds a failed turn that has every list of the record at its cap.
 
     The turn has a duration for every phase, a count for every tool name
-    with the actor `model` and for the two tools that the server also
-    calls, a token call for every discovery round and for each of the other
-    four roles, 20 cohort tables, 25 highlighted places with the longest
-    source literal, six scripts, six script steps that end in a refused
-    step, three rejected specifications, four charts that each list ten
-    variables and 25 places, twelve dropped chart blocks with the longest
-    kind and reason, and three follow-up questions. Every count and the
-    duration have nine digits. The script, the reasons, and the pattern are
-    the longest of their literals.
+    with the actor `model` and for the two tools that the server also calls,
+    a token call for every discovery round and for each of the classify,
+    synthesis, compaction, and follow-up roles, 20 cohort tables, 25
+    highlighted places with the longest source literal, six scripts, six
+    script steps that end in a refused step, three rejected specifications,
+    four charts that each list ten variables and 25 places, twelve dropped
+    chart blocks with the longest kind and reason, and three follow-up
+    questions. Every count and the duration have nine digits. The script,
+    the reasons, and the pattern are the longest of their literals.
 
     Args:
         monkeypatch: The fixture that sets the turn's duration.

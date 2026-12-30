@@ -49,6 +49,14 @@ OFF_DOMAIN_TEMPLATE = (
 OFF_DOMAIN_NAMED_SUBJECT = 'The topic "{premise}"'
 OFF_DOMAIN_UNNAMED_SUBJECT = "This topic"
 
+# Fallback clarification question returned when the classifier marks a
+# serviceable query as ambiguous and the secondary clarification-drafting call
+# fails, times out, or returns no text.
+GENERIC_CLARIFICATION_MESSAGE = (
+    "Could you clarify which specific place or statistic you would like "
+    "to explore?"
+)
+
 # Informational and truncation messages carried on `data_status` SSE frames.
 NO_DATA_MESSAGE = (
     "Data Commons does not have matching data for this question. Try asking "
@@ -108,6 +116,7 @@ __all__ = [
     "CLASSIFY_STATUS",
     "CONFIG_MISSING",
     "DISCOVERY_STATUS",
+    "GENERIC_CLARIFICATION_MESSAGE",
     "INTERNAL_ERROR",
     "MCP_LOOP_TIMEOUT",
     "MCP_MODEL_ERROR",

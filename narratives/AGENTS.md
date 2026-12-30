@@ -58,9 +58,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
     - `workflows/`: agent loop orchestration (`chat_pipeline.py`), the
       admission pre-filter, query classification, and pattern guidance
       (`prefilter.py`, `classify.py`, `pattern_guidance.py`), the code-owned
-      prompt contracts appended after the configured guidance
-      (`prompt_contracts.py`, with packaged contracts and the synthesis
-      title-line addenda under `contracts/`),
+      prompt contracts (`prompt_contracts.py`, with packaged Markdown
+      contracts, synthesis title-line addenda, and the Stage 0 Decisions API
+      question contract `classify_decisions.json` under `contracts/`),
       the discovery loop (`mcp_loop.py`), the per-turn cache of
       `CachedTable`s (`t<n>` fetched, `s<n>` derived), the merged
       `VariableMetadataEnrichment`, the variable metadata the server

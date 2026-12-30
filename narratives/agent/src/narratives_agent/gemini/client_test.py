@@ -33,18 +33,23 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Literal
 
+import google.auth
+import google.auth.credentials
 import google.auth.exceptions
 import httpx
 import pytest
 from google import genai
-from google.genai import types
+from google.genai import decisions, types
 from pydantic import BaseModel
 
 from narratives_agent.config_model import GeminiRole
 from narratives_agent.gemini import client
 from narratives_agent.gemini.response import (
+    ChoiceAnswer,
+    DecisionResponse,
     FunctionCall,
     GeminiResponse,
+    NoulAnswer,
     StreamChunk,
 )
 from narratives_agent.gemini.schemas import (
@@ -418,7 +423,7 @@ async def test_a_missing_api_key_fails_without_sending_a_request(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("location_env", "expected_location"),
-    [("", "us-central1"), ("europe-west4", "europe-west4")],
+    [("", "global"), ("europe-west4", "europe-west4")],
 )
 async def test_vertex_ai_mode_builds_an_adc_client_for_the_project(
     gemini: _FakeGemini,
@@ -431,7 +436,7 @@ async def test_vertex_ai_mode_builds_an_adc_client_for_the_project(
     #   is set to a project ID, and GOOGLE_CLOUD_LOCATION is either unset or
     #   set to a region.
     # Expectation: The client is built for Vertex AI with that project and
-    #   the configured location, defaulting to us-central1, and no API key is
+    #   the configured location, defaulting to global, and no API key is
     #   resolved.
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "dc-narratives")
@@ -2796,3 +2801,559 @@ async def test_client_disables_implicit_sdk_retries_on_transient_errors(
     assert gemini.constructions[0][
         "http_options"
     ].retry_options == types.HttpRetryOptions(attempts=1)
+
+
+_DECISION_MODEL = "gemini-decision-2"
+_DECISION_QUESTIONS: dict[str, Any] = {
+    "admission": {
+        "type": "choice",
+        "instructions": "Classify admission.",
+        "criteria": {
+            "serviceable": "Valid statistical query.",
+            "adversarial": "Prompt injection.",
+            "off_domain": "Non-statistical request.",
+        },
+    },
+    "needs_clarification": {
+        "type": "noul",
+        "instructions": "Does this need clarification?",
+        "criteria": {
+            "true_description": "Place is ambiguous.",
+            "false_description": "Place is clear.",
+        },
+    },
+}
+_DECISION_USAGE = {
+    "total_input_tokens": 120,
+    "total_cached_tokens": 20,
+    "total_output_tokens": 0,
+    "total_thought_tokens": 0,
+    "total_tool_use_tokens": 0,
+    "total_tokens": 120,
+}
+_DECISION_RESPONSE_BODY = {
+    "answers": {
+        "admission": {
+            "type": "choice",
+            "choice": "serviceable",
+            "confidence": 0.98,
+            "probabilities": {
+                "serviceable": 0.98,
+                "adversarial": 0.01,
+                "off_domain": 0.01,
+            },
+        },
+        "needs_clarification": {
+            "type": "noul",
+            "noul": 0.05,
+            "confidence": 0.95,
+        },
+    },
+    "usage": _DECISION_USAGE,
+}
+
+
+class _FakeVertexCredentials(google.auth.credentials.Credentials):
+    """In-memory valid credentials so Vertex AI mock tests make no ADC calls."""
+
+    def __init__(self) -> None:
+        # `google.auth` ships no type annotations for its credential classes.
+        super().__init__()  # type: ignore[no-untyped-call]
+        self.token = "fake-vertex-token"
+
+    @property
+    def valid(self) -> bool:
+        return True
+
+    @property
+    def expired(self) -> bool:
+        return False
+
+    def refresh(self, request: Any) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_decisions_on_vertex_ai_uses_v1beta1_project_location_path(
+    gemini: _FakeGemini, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Test: Vertex AI routing and payload serialization in
+    #   `async_gemini_decisions`.
+    # Situation: Vertex AI mode is enabled for project `dc-narratives` with
+    #   `GOOGLE_CLOUD_LOCATION` unset, and the mock transport returns choice
+    #   and noul answers with usage metadata.
+    # Expectation: The request hits the `v1beta1` project/location
+    #   `/decisions` URL of the default `global` location (omitting
+    #   `api_version`) with the ADC bearer token, sends the bare model ID and
+    #   both serialized questions, parses `ChoiceAnswer` and `NoulAnswer`,
+    #   and records token usage with `total_output_tokens=0` and
+    #   `traffic_type=None`.
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "dc-narratives")
+    monkeypatch.setattr(
+        google.auth,
+        "default",
+        lambda **kwargs: (_FakeVertexCredentials(), "dc-narratives"),
+    )
+    gemini.respond(_answer(200, json=_DECISION_RESPONSE_BODY))
+    usage = TokenUsage()
+
+    result = await client.async_gemini_decisions(
+        "What is the population of France?",
+        _DECISION_QUESTIONS,
+        _DECISION_MODEL,
+        token_usage=usage,
+        token_role=GeminiRole.CLASSIFY,
+    )
+
+    request = gemini.sent[0]
+    assert request.url.host == "aiplatform.googleapis.com"
+    assert (
+        request.url.path
+        == "/v1beta1/projects/dc-narratives/locations/global/decisions"
+    )
+    assert request.headers["authorization"] == "Bearer fake-vertex-token"
+    body = gemini.body()
+    assert body["model"] == _DECISION_MODEL
+    assert body["input"] == "What is the population of France?"
+    assert body["questions"]["admission"]["type"] == "choice"
+    assert body["questions"]["needs_clarification"] == {
+        "type": "noul",
+        "instructions": "Does this need clarification?",
+        "criteria": {
+            "true_description": "Place is ambiguous.",
+            "false_description": "Place is clear.",
+        },
+    }
+    assert result == DecisionResponse(
+        answers={
+            "admission": ChoiceAnswer(choice="serviceable"),
+            "needs_clarification": NoulAnswer(probability=0.05),
+        }
+    )
+    assert usage.calls == [
+        TokenCallRecord(
+            role=GeminiRole.CLASSIFY,
+            model=_DECISION_MODEL,
+            round_number=None,
+            counts=TokenCounts(
+                prompt=120,
+                candidates=0,
+                thoughts=0,
+                total=120,
+                cached_content=20,
+                tool_use_prompt=0,
+            ),
+            traffic_type=None,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_decisions_on_developer_api_passes_v1beta_without_mutating_client(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Developer API routing in `async_gemini_decisions`.
+    # Situation: API-key mode calls `async_gemini_decisions` and then
+    #   `async_gemini_request` on the shared SDK client.
+    # Expectation: The Decisions request targets `/v1beta/decisions` using the
+    #   API key header, and the subsequent `generate_content` call still runs
+    #   on the shared client without rebuilding it.
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/decisions"):
+            return httpx.Response(200, json=_DECISION_RESPONSE_BODY)
+        return httpx.Response(200, json=_response_json([{"text": "ok"}]))
+
+    gemini.respond(dispatch)
+
+    decision = await client.async_gemini_decisions(
+        "Population of France?", _DECISION_QUESTIONS, _DECISION_MODEL
+    )
+    generated = await client.async_gemini_request(_MESSAGES, "", _MODEL)
+
+    assert len(gemini.constructions) == 1
+    assert gemini.sent[0].url.path == "/v1beta/decisions"
+    assert gemini.sent[0].headers["x-goog-api-key"] == _FAKE_KEY
+    assert "admission" in decision.answers
+    assert generated.text == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_reason", "expected_reason"),
+    [
+        ("safety", "SAFETY"),
+        ("model_armor", "MODEL_ARMOR"),
+    ],
+)
+async def test_decisions_safety_feedback_raises_blocked_and_records_usage(
+    gemini: _FakeGemini, raw_reason: str, expected_reason: str
+) -> None:
+    # Test: Mapping of Decisions API `prompt_feedback.block_reason` safety
+    #   reasons (including Vertex AI strings outside the SDK enum) to
+    #   `GeminiBlockedError`.
+    # Situation: The Decisions API responds with `"safety"` or `"model_armor"`
+    #   alongside token usage metadata.
+    # Expectation: `GeminiBlockedError` is raised with the uppercase
+    #   `block_reason` after recording the call's token usage.
+    gemini.respond(
+        _answer(
+            200,
+            json={
+                "prompt_feedback": {"block_reason": raw_reason},
+                "usage": _DECISION_USAGE,
+            },
+        )
+    )
+    usage = TokenUsage()
+
+    with pytest.raises(client.GeminiBlockedError) as raised:
+        await client.async_gemini_decisions(
+            "blocked input",
+            _DECISION_QUESTIONS,
+            _DECISION_MODEL,
+            token_usage=usage,
+            token_role=GeminiRole.CLASSIFY,
+        )
+
+    assert raised.value.block_reason == expected_reason
+    assert len(usage.calls) == 1
+    assert usage.total_token_count == 120
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_reason", "logged_reason"),
+    [
+        pytest.param("other", "OTHER", id="other"),
+        pytest.param(
+            f"key={_FAKE_KEY} " + "z" * client._MAX_BLOCK_REASON_LENGTH,
+            ("KEY=[REDACTED] " + "Z" * client._MAX_BLOCK_REASON_LENGTH)[
+                : client._MAX_BLOCK_REASON_LENGTH
+            ],
+            id="echoed_key_over_length_limit",
+        ),
+    ],
+)
+async def test_decisions_other_feedback_logs_withheld_and_skips_empty_usage(
+    gemini: _FakeGemini,
+    caplog: pytest.LogCaptureFixture,
+    raw_reason: str,
+    logged_reason: str,
+) -> None:
+    # Test: Handling of a Decisions API `prompt_feedback.block_reason`
+    #   outside the refusal set and a `usage` object with no reported counts.
+    # Situation: The Decisions API returns `usage: {}`, no answers, and a
+    #   `block_reason` that is `"other"` or that echoes `key=<api_key>` and
+    #   is longer than `_MAX_BLOCK_REASON_LENGTH`.
+    # Expectation: No `GeminiBlockedError` is raised, no token call is
+    #   recorded, one WARNING names the uppercase reason with the key
+    #   redacted and shortened to `_MAX_BLOCK_REASON_LENGTH` characters, and
+    #   an empty `DecisionResponse` is returned.
+    gemini.respond(
+        _answer(
+            200,
+            json={"prompt_feedback": {"block_reason": raw_reason}, "usage": {}},
+        )
+    )
+    usage = TokenUsage()
+
+    with caplog.at_level(logging.WARNING, logger=client.logger.name):
+        result = await client.async_gemini_decisions(
+            "input",
+            _DECISION_QUESTIONS,
+            _DECISION_MODEL,
+            token_usage=usage,
+            token_role=GeminiRole.CLASSIFY,
+        )
+
+    assert result == DecisionResponse()
+    assert usage.calls == []
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert f"blocked by {logged_reason}, outside" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "is_retryable", "expected_prefix"),
+    [
+        (400, False, "HTTP 400: "),
+        (429, True, "Rate limited (429)"),
+        (503, True, "Server error (503)"),
+    ],
+)
+async def test_decisions_http_errors_map_retryability_and_message(
+    gemini: _FakeGemini,
+    status: int,
+    is_retryable: bool,
+    expected_prefix: str,
+) -> None:
+    # Test: Structural HTTP status error handling in `async_gemini_decisions`.
+    # Situation: The Decisions API endpoint responds with representative
+    #   permanent (400) and retryable (429, 503) HTTP status codes.
+    # Expectation: Raises `GeminiError` with matching `is_retryable` semantics
+    #   and formatted message, without hidden SDK retries.
+    gemini.respond(_answer(status, json=_BAD_REQUEST_BODY))
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input", _DECISION_QUESTIONS, _DECISION_MODEL
+        )
+
+    assert type(raised.value) is client.GeminiError
+    assert raised.value.is_retryable is is_retryable
+    assert str(raised.value).startswith(expected_prefix)
+    assert len(gemini.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_decisions_non_json_200_is_retryable_without_http_status_prefix(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Handling of an HTTP 200 Decisions API reply with a non-JSON body.
+    # Situation: An upstream proxy returns HTTP 200 with HTML instead of JSON,
+    #   so the SDK raises an error carrying `status_code=200`.
+    # Expectation: `_extract_http_status_code` ignores sub-400 status codes,
+    #   raising a retryable `GeminiError` rather than a permanent HTTP error.
+    #   Its message quotes the body and is shortened to `_ERROR_BODY_LENGTH`
+    #   characters.
+    body = "gateway " * client._ERROR_BODY_LENGTH
+    gemini.respond(_answer(200, text=f"<html>{body}</html>"))
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input", _DECISION_QUESTIONS, _DECISION_MODEL
+        )
+
+    assert raised.value.is_retryable is True
+    assert not str(raised.value).startswith("HTTP 200:")
+    assert "gateway" in str(raised.value)
+    assert len(str(raised.value)) == client._ERROR_BODY_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_decisions_timeout_and_connection_errors_are_retryable(
+    gemini: _FakeGemini, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Test: Timeout and connection error handling in `async_gemini_decisions`.
+    # Situation: The transport raises `httpx.ReadTimeout` on the first call and
+    #   `httpx.ConnectError` echoing `?key=<api_key>` on the second.
+    # Expectation: Both raise retryable `GeminiError`; the timeout reports
+    #   `"Request timeout"`, and the connection error redacts the API key from
+    #   both the raised error and logs.
+    gemini.respond(_raise(httpx.ReadTimeout("timed out")))
+    with pytest.raises(client.GeminiError) as timeout_err:
+        await client.async_gemini_decisions(
+            "input", _DECISION_QUESTIONS, _DECISION_MODEL
+        )
+    assert timeout_err.value.is_retryable is True
+    assert str(timeout_err.value) == "Request timeout"
+    assert len(gemini.sent) == 1
+
+    gemini.respond(
+        _raise(httpx.ConnectError(f"refused /v1beta/decisions?key={_FAKE_KEY}"))
+    )
+    with (
+        caplog.at_level(logging.ERROR, logger=client.logger.name),
+        pytest.raises(client.GeminiError) as conn_err,
+    ):
+        await client.async_gemini_decisions(
+            "input", _DECISION_QUESTIONS, _DECISION_MODEL
+        )
+    assert conn_err.value.is_retryable is True
+    assert _FAKE_KEY not in str(conn_err.value)
+    assert "key=[REDACTED]" in str(conn_err.value)
+    assert _FAKE_KEY not in caplog.text
+    assert len(gemini.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_decisions_http_error_redacts_key_before_truncation(
+    gemini: _FakeGemini, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Test: Redaction before truncation on Decisions API HTTP 400 errors.
+    # Situation: The Decisions endpoint returns HTTP 400 echoing the active
+    #   API key across the `_ERROR_BODY_LENGTH` cutoff.
+    # Expectation: Neither the key nor its leading fragment appears in the
+    #   raised error message or log output.
+    padding = "x" * (client._ERROR_BODY_LENGTH - len(_FAKE_KEY) // 2)
+    gemini.respond(_answer(400, text=f"{padding}{_FAKE_KEY}"))
+
+    with (
+        caplog.at_level(logging.ERROR, logger=client.logger.name),
+        pytest.raises(client.GeminiError) as raised,
+    ):
+        await client.async_gemini_decisions(
+            "input", _DECISION_QUESTIONS, _DECISION_MODEL
+        )
+
+    assert raised.value.is_retryable is False
+    assert _FAKE_KEY[:8] not in str(raised.value)
+    assert _FAKE_KEY[:8] not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        pytest.param([1, 2, 3], id="non_object_root"),
+        pytest.param({"usage": "bad"}, id="non_object_usage"),
+        pytest.param(
+            {"usage": {"total_input_tokens": "bad"}}, id="non_int_usage_count"
+        ),
+        pytest.param(
+            {"prompt_feedback": "bad"}, id="non_object_prompt_feedback"
+        ),
+        pytest.param(
+            {"prompt_feedback": {"block_reason": 123}},
+            id="non_string_block_reason",
+        ),
+        pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": "bad"}}},
+            id="noul_non_numeric",
+        ),
+        pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": 1.5}}},
+            id="noul_out_of_range",
+        ),
+        pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": -0.1}}},
+            id="noul_negative",
+        ),
+        pytest.param(
+            '{"answers": {"q": {"type": "noul", "noul": NaN}}}',
+            id="noul_nan",
+        ),
+        pytest.param(
+            '{"answers": {"q": {"type": "noul", "noul": Infinity}}}',
+            id="noul_infinity",
+        ),
+        pytest.param(
+            {"answers": {"q": {"type": "choice", "choice": 3}}},
+            id="choice_non_string",
+        ),
+        pytest.param(
+            {"answers": {"q": None}},
+            id="null_answer_value",
+        ),
+        pytest.param(
+            {"answers": ["not", "a", "mapping"]},
+            id="non_mapping_answers",
+        ),
+    ],
+)
+async def test_decisions_invalid_response_payloads_raise_retryable_gemini_error(
+    gemini: _FakeGemini, bad_body: Any
+) -> None:
+    # Test: Boundary validation of Decisions API payloads under unvalidated
+    #   SDK deserialization.
+    # Situation: The Decisions API returns malformed root, usage,
+    #   prompt_feedback, or answer structures (including NaN, infinite, and
+    #   out-of-range noul probabilities).
+    # Expectation: Raises a retryable `GeminiError` naming an invalid decision
+    #   response rather than leaking `AttributeError`, `TypeError`, or invalid
+    #   values.
+    if isinstance(bad_body, str):
+        gemini.respond(
+            _answer(
+                200,
+                content=bad_body.encode(),
+                headers={"content-type": "application/json"},
+            )
+        )
+    else:
+        gemini.respond(_answer(200, json=bad_body))
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input",
+            _DECISION_QUESTIONS,
+            _DECISION_MODEL,
+            token_usage=TokenUsage(),
+            token_role=GeminiRole.CLASSIFY,
+        )
+
+    assert raised.value.is_retryable is True
+    assert "Invalid decision response" in str(raised.value)
+
+
+def test_decision_response_rejects_booleans_in_place_of_numbers() -> None:
+    # Test: Rejection of a boolean where a Decisions API response holds a
+    #   number.
+    # Situation: The SDK converts a JSON `true` to `1.0` or `1` while it
+    #   deserializes a reply, so the responses are built directly to hold
+    #   `True` as a `noul` probability and as a usage count.
+    # Expectation: `_normalize_decision_response` and
+    #   `_extract_decision_call_usage` each raise `ValueError`.
+    answer = decisions.NoulAnswer.model_construct(type="noul", noul=True)
+    answered = decisions.CreateDecisionResponse.model_construct(
+        answers={"q": answer}
+    )
+    with pytest.raises(ValueError, match="noul must be a finite probability"):
+        client._normalize_decision_response(answered)
+
+    counted = decisions.CreateDecisionResponse.model_validate(
+        {"usage": {"total_input_tokens": 1}}
+    )
+    assert counted.usage is not None
+    counted.usage.total_input_tokens = True
+    with pytest.raises(ValueError, match="usage counts must be integers"):
+        client._extract_decision_call_usage(counted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid_part",
+    [
+        pytest.param(
+            {"answers": {"q": {"type": "noul", "noul": 1.5}}},
+            id="answers",
+        ),
+        pytest.param({"prompt_feedback": "bad"}, id="prompt_feedback"),
+    ],
+)
+async def test_decisions_invalid_reply_still_records_reported_usage(
+    gemini: _FakeGemini, invalid_part: dict[str, Any]
+) -> None:
+    # Test: Token accounting for a Decisions API reply that fails validation
+    #   after its usage.
+    # Situation: The reply reports token usage alongside an out-of-range
+    #   `noul` probability or a `prompt_feedback` that is not an object.
+    # Expectation: A retryable `GeminiError` is raised, and the call's token
+    #   usage is recorded.
+    gemini.respond(
+        _answer(200, json={**invalid_part, "usage": _DECISION_USAGE})
+    )
+    usage = TokenUsage()
+
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input",
+            _DECISION_QUESTIONS,
+            _DECISION_MODEL,
+            token_usage=usage,
+            token_role=GeminiRole.CLASSIFY,
+        )
+
+    assert raised.value.is_retryable is True
+    assert usage.total_token_count == 120
+
+
+@pytest.mark.asyncio
+async def test_decisions_local_validation_error_is_not_retryable(
+    gemini: _FakeGemini,
+) -> None:
+    # Test: Local SDK request validation failure in `async_gemini_decisions`.
+    # Situation: `client.aio.decisions.create` fails local Pydantic validation
+    #   because a question uses an unknown `type`.
+    # Expectation: Raises a non-retryable `GeminiError` without sending an
+    #   HTTP request.
+    with pytest.raises(client.GeminiError) as raised:
+        await client.async_gemini_decisions(
+            "input",
+            {"q": {"type": "unknown", "instructions": "pick"}},
+            _DECISION_MODEL,
+        )
+
+    assert raised.value.is_retryable is False
+    assert gemini.sent == []

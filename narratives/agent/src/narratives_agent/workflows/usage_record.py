@@ -615,8 +615,10 @@ class UsageRecord(StructuredRecord):
     phase_durations: tuple[PhaseDuration, ...]
     tokens: TokenTotals
     # The list has one item for each model call. A turn makes at most
-    # `MAX_ITERATIONS` discovery calls, and one call in each of the other
-    # four roles.
+    # `MAX_ITERATIONS` discovery calls, one classify call for each
+    # classification attempt, and one call in each of the synthesis,
+    # compaction, and follow-up roles. The clarification role runs only in
+    # a turn that ends before discovery.
     token_calls: tuple[TokenCall, ...]
     mcp_iterations: int
     tool_call_count: int

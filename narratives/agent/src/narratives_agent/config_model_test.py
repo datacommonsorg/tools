@@ -48,6 +48,7 @@ from google.genai import types
 
 from narratives_agent import config_model
 from narratives_agent.config_model import (
+    DEFAULT_GEMINI_CLARIFICATION_MODEL,
     DEFAULT_GEMINI_CLASSIFY_MODEL,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_UNAVAILABLE_MESSAGE,
@@ -61,6 +62,7 @@ from narratives_agent.config_model import (
     Prompts,
     RoleConfig,
     ThinkingLevels,
+    is_decision_model,
     parse_agent_config,
 )
 from narratives_agent.settings import DebugReportMode
@@ -88,6 +90,7 @@ def test_an_empty_document_gives_every_default() -> None:
     assert parsed == AgentConfig()
     assert parsed.gemini == GeminiConfig(
         classify_model=DEFAULT_GEMINI_CLASSIFY_MODEL,
+        clarification_model=DEFAULT_GEMINI_CLARIFICATION_MODEL,
         discovery_model=DEFAULT_GEMINI_MODEL,
         synthesis_model=DEFAULT_GEMINI_MODEL,
         follow_up_model=DEFAULT_GEMINI_MODEL,
@@ -113,6 +116,7 @@ def test_configured_values_are_carried_through() -> None:
         {
             "gemini": {
                 "classify_model": " gemini-3.8-flash ",
+                "clarification_model": " gemini-3.6-flash ",
                 "discovery_model": " gemini-3-pro ",
                 "synthesis_model": " gemini-3-pro-synthesis ",
                 "follow_up_model": " gemini-3-flash-followup ",
@@ -137,6 +141,7 @@ def test_configured_values_are_carried_through() -> None:
     assert parsed == AgentConfig(
         gemini=GeminiConfig(
             classify_model="gemini-3.8-flash",
+            clarification_model="gemini-3.6-flash",
             discovery_model="gemini-3-pro",
             synthesis_model="gemini-3-pro-synthesis",
             follow_up_model="gemini-3-flash-followup",
@@ -354,9 +359,18 @@ def test_an_unrecognized_thinking_level_gives_the_default(
         pytest.param(
             GeminiRole.CLASSIFY,
             RoleConfig(
-                DEFAULT_GEMINI_CLASSIFY_MODEL, 0.0, types.ThinkingLevel.MINIMAL
+                DEFAULT_GEMINI_CLASSIFY_MODEL, 0.0, types.ThinkingLevel.LOW
             ),
             id="classify",
+        ),
+        pytest.param(
+            GeminiRole.CLARIFICATION,
+            RoleConfig(
+                DEFAULT_GEMINI_CLARIFICATION_MODEL,
+                0.0,
+                types.ThinkingLevel.MINIMAL,
+            ),
+            id="clarification",
         ),
         pytest.param(
             GeminiRole.DISCOVERY,
@@ -387,8 +401,9 @@ def test_a_default_configuration_resolves_each_role_to_its_defaults(
     # Situation: The configuration is `AgentConfig()`, and every `GeminiRole`
     #   is resolved.
     # Expectation: Each role resolves to its default model on `GeminiConfig`,
-    #   temperature, and thinking level; the classifier is the only role on
-    #   the classify model and the only role at `MINIMAL`.
+    #   temperature, and thinking level; `CLASSIFY` defaults to
+    #   `gemini-decision-2` (clamped to `LOW`), and `CLARIFICATION` defaults
+    #   to `gemini-3.5-flash-lite` at `MINIMAL`.
     resolved = AgentConfig().resolve_role_config(role)
     assert resolved == expected
     assert resolved.model == getattr(GeminiConfig, f"{role.value}_model")
@@ -441,6 +456,7 @@ def test_configured_values_apply_to_the_roles_they_govern() -> None:
     config = AgentConfig(
         gemini=GeminiConfig(
             classify_model="gemini-3.6-flash",
+            clarification_model="gemini-3.6-flash",
             discovery_model="gemini-discovery-custom",
             synthesis_model="gemini-synthesis-custom",
             follow_up_model="gemini-follow-up-custom",
@@ -453,6 +469,9 @@ def test_configured_values_apply_to_the_roles_they_govern() -> None:
     )
 
     assert config.resolve_role_config(GeminiRole.CLASSIFY) == RoleConfig(
+        "gemini-3.6-flash", 0.0, types.ThinkingLevel.MINIMAL
+    )
+    assert config.resolve_role_config(GeminiRole.CLARIFICATION) == RoleConfig(
         "gemini-3.6-flash", 0.0, types.ThinkingLevel.MINIMAL
     )
     assert config.resolve_role_config(GeminiRole.DISCOVERY) == RoleConfig(
@@ -512,6 +531,67 @@ def test_the_classify_level_is_raised_to_what_the_model_accepts(
 
     assert config.resolve_role_config(GeminiRole.CLASSIFY) == RoleConfig(
         classify_model, 0.0, expected
+    )
+
+
+_VERTEX_MODEL_PATH = "projects/p/locations/eu/publishers/google/models/"
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected", "is_decision", "is_warned"),
+    [
+        ("gemini-decision-2", "gemini-decision-2", True, False),
+        (
+            f"{_VERTEX_MODEL_PATH}gemini-decision-3",
+            GeminiConfig.classify_model,
+            False,
+            True,
+        ),
+        (
+            "gemini-decision-2/versions/1",
+            GeminiConfig.classify_model,
+            False,
+            True,
+        ),
+        (
+            f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
+            f"{_VERTEX_MODEL_PATH}gemini-3.5-flash-lite",
+            False,
+            False,
+        ),
+        ("custom-gemini-decision-2", "custom-gemini-decision-2", False, False),
+    ],
+    ids=[
+        "bare",
+        "decision_path",
+        "decision_with_suffix",
+        "generative_path",
+        "non_prefix",
+    ],
+)
+def test_a_decision_classify_model_is_accepted_only_as_a_bare_id(
+    caplog: pytest.LogCaptureFixture,
+    configured: str,
+    expected: str,
+    is_decision: bool,
+    is_warned: bool,
+) -> None:
+    # Test: Decisions API model names in `parse_agent_config` and
+    #   `is_decision_model`.
+    # Situation: `gemini.classify_model` is a bare `gemini-decision-*` ID, a
+    #   Vertex AI resource path for a decision model or for a generative
+    #   model, or a bare name that only contains the decision prefix.
+    # Expectation: The decision model path is replaced by the default with
+    #   one warning naming `gemini.classify_model`, and every other name is
+    #   kept. `is_decision_model` matches only the configured name that
+    #   begins with `"gemini-decision-"`.
+    with caplog.at_level(logging.WARNING):
+        parsed = parse_agent_config({"gemini": {"classify_model": configured}})
+
+    assert parsed.gemini.classify_model == expected
+    assert is_decision_model(configured) is is_decision
+    assert ["'gemini.classify_model'" in w for w in _warnings(caplog)] == (
+        [True] if is_warned else []
     )
 
 

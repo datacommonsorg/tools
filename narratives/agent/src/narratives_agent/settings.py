@@ -380,9 +380,10 @@ class Settings(BaseSettings):
     # calls run against it when `google_genai_use_vertexai` is true.
     google_cloud_project: str = ""
 
-    # Region for Vertex AI Gemini calls when `google_genai_use_vertexai` is
-    # true.
-    google_cloud_location: str = "us-central1"
+    # Location for Vertex AI Gemini calls when `google_genai_use_vertexai` is
+    # true. Vertex AI serves the Decisions API model that classifies by
+    # default only at `global`, `us`, and `eu`.
+    google_cloud_location: str = "global"
 
     # When true, Gemini calls authenticate with Application Default Credentials
     # against Vertex AI instead of using a Gemini API key.
