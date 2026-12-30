@@ -79,7 +79,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
       before a specification runs, for the variable metadata of the fetched
       tables it reads (`metadata_backfill.py`), the turn record that collects
       each turn's results (`turn_record.py`), the builder of the `chat_turn`
-      record that the server logs for each turn (`usage_record.py`), the turn
+      record that the server logs for each turn (`usage_record.py`), the
+      builder of the opt-in `chat_turn_content` record that holds a turn's
+      user-visible text (`content_record.py`), the turn
       debug report builder (`debug_report.py`), the chart grammar, resolver,
       and wire serializer
       (`charts.py`), the default chart floor (`chart_defaults.py`), the
@@ -122,9 +124,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
       and resolves the turn debug report mode with the `DEBUG_REPORT`
       override (`get_debug_report_mode`).
     - `config_model.py`: the frozen `AgentConfig` dataclasses, the parser
-      that applies the defaults (failing closed on a malformed `chat` or
-      `debug` section), and the per-role Gemini model, temperature, and
-      thinking-level settings (`GeminiRole`,
+      that applies the defaults (failing closed on a malformed `chat`,
+      `debug`, or `telemetry` section), and the per-role Gemini model,
+      temperature, and thinking-level settings (`GeminiRole`,
       `AgentConfig.resolve_role_config`); the workflows read configuration
       from it.
     - `dev.py` — local development server (`uv run narratives-agent-dev`).
@@ -133,9 +135,9 @@ process and PR expectations: [`CONTRIBUTING.md`](../CONTRIBUTING.md).
       `json_safe`, which converts typed values back into a `JsonValue`.
     - `logging_setup.py`: `configure_logging`, which writes application and
       Uvicorn logs as Cloud Logging JSON entries or as text (`LOG_FORMAT`),
-      and the stdout line handler and line size limit that `telemetry.py`
-      and `workflows/usage_record.py` use. Of the agent's modules, it imports
-      only `settings.py`.
+      and the stdout line handler and line size limit that `telemetry.py`,
+      `workflows/usage_record.py`, and `workflows/content_record.py` use. Of
+      the agent's modules, it imports only `settings.py`.
     - `model_armor.py`: optional Google Cloud Model Armor prompt screening
       (`MODEL_ARMOR_TEMPLATE`) invoked before the `classify` Gemini call.
     - `secret_manager.py`: reads secrets from Google Cloud Secret Manager,

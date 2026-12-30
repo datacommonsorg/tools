@@ -84,9 +84,11 @@ class TurnRecord:
 
     Some fields hold text from the conversation or the model. `thoughts`,
     `synthesis_prompt`, and `synthesis_raw_output` hold only text and are
-    only used by the debug report. `follow_up_questions` also holds only
-    text, and the `chat_turn` record reads only how many questions it
-    holds. `loop_result`, `default_diagnostics`, `specification`,
+    only used by the debug report. `answer_text`, `title`, and
+    `follow_up_questions` also hold only text, which the server sent to the
+    browser. The opt-in `chat_turn_content` record holds that text and the
+    chart titles, and the `chat_turn` record reads only how many follow-up
+    questions there are. `loop_result`, `default_diagnostics`, `specification`,
     `specification_diagnostic`, `digest`, `cache`, and `charts` hold text
     alongside identifiers, codes, and counts. For example, a tool's name
     and its arguments and result are next to each other in a tool call
@@ -121,6 +123,11 @@ class TurnRecord:
         synthesis_raw_output: The synthesis output as the model wrote it,
             chart fences included, or `None` when the synthesis stream did
             not open.
+        answer_text: The text blocks that the server sent to the browser,
+            joined by blank lines, or the clarification question, or `None`
+            when the turn did not send any answer text.
+        title: The answer title that the server sent to the browser, or
+            `None` when it did not send one.
         charts: The charts emitted in the answer (including any default
             chart), each with its origin, in emission order.
         chart_rejections: The chart blocks of the answer that the server
@@ -164,6 +171,8 @@ class TurnRecord:
     thoughts: list[TurnThought] = field(default_factory=list, init=False)
     synthesis_prompt: str | None = field(default=None, init=False)
     synthesis_raw_output: str | None = field(default=None, init=False)
+    answer_text: str | None = field(default=None, init=False)
+    title: str | None = field(default=None, init=False)
     charts: tuple[TurnChart, ...] = field(default=(), init=False)
     chart_rejections: tuple[ChartRejection, ...] = field(default=(), init=False)
     follow_up_questions: tuple[str, ...] = field(default=(), init=False)

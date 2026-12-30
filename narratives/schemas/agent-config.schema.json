@@ -118,6 +118,25 @@
         }
       }
     },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Whether the server writes a chat_turn_content log record for each chat turn: excluded does not write the record, and included writes one record per turn with the user's query, the answer text or clarification question, the answer title, the chart titles, and the follow-up questions that the server sent to the browser. The chat_turn record does not hold conversation text in either mode. A value that is not one of these is logged as an error and resolves to excluded. No environment variable overrides this value.",
+          "type": "string",
+          "enum": [
+            "excluded",
+            "included"
+          ],
+          "default": "excluded"
+        },
+        "_comment": {
+          "type": "string",
+          "description": "Free-text annotation for maintainers. Ignored by the agent."
+        }
+      }
+    },
     "thinking": {
       "type": "object",
       "additionalProperties": false,

@@ -20,8 +20,8 @@ phase reports progress by calling the turn's `emit` callback with one typed
 SSE frame at a time (an `SseFrame` from `sse_frames`, which declares each
 frame's event name and payload) and hands its results to the next phase as
 typed values rather than shared mutable state. Each phase also records what
-it did on the turn's `TurnRecord`. The `chat_turn` record that the server
-logs for the turn and the debug report are both built from it.
+it did on the turn's `TurnRecord`. The `chat_turn` record, the opt-in
+`chat_turn_content` record, and the debug report are all built from it.
 
 Every turn that is not canceled ends in one `terminal` frame
 (`TerminalCompleteFrame`, `TerminalRefusedFrame`, or `TerminalErrorFrame`).
@@ -91,6 +91,7 @@ from narratives_agent.workflows.classify import (
     TurnRefusedError,
     classify_query,
 )
+from narratives_agent.workflows.content_record import build_content_record
 from narratives_agent.workflows.debug_report import (
     build_debug_report,
     should_emit_debug_report,
@@ -667,11 +668,11 @@ async def run_synthesis_phase(
     primary result is appended. Opening the stream and reading each chunk
     are bounded by `SYNTHESIS_CHUNK_TIMEOUT_SECONDS`, so a stalled stream
     ends the turn rather than holding it open for the whole HTTP timeout.
-    The rendered user message, the raw output, the emitted charts with
-    their origins, and the chart blocks that closed and were rejected are
-    recorded on the turn's record, including when the phase aborts. If the
-    stream aborts while a chart fence is still open, that incomplete fence
-    is not recorded as a rejection.
+    The rendered user message, the raw output, the emitted answer text and
+    title, the emitted charts with their origins, and the chart blocks that
+    closed and were rejected are recorded on the turn's record, including
+    when the phase aborts. If the stream aborts while a chart fence is
+    still open, that incomplete fence is not recorded as a rejection.
 
     Args:
         ctx: The turn context holding the transcript, config, telemetry, and
@@ -794,6 +795,8 @@ async def run_synthesis_phase(
         ctx.telemetry.title_outcome = _resolve_title_outcome(extractor)
         raw_output = "".join(raw_chunks)
         ctx.record.synthesis_raw_output = raw_output
+        ctx.record.answer_text = splitter.text or None
+        ctx.record.title = extractor.title
         # The phase appends its default charts after the stream has ended,
         # so they follow every chart block that the model wrote.
         ctx.record.charts = tuple(
@@ -1135,7 +1138,9 @@ async def run_turn(
     disconnected, and it is recorded as `canceled` unless the turn has
     already completed. Follow-up questions are emitted after the terminal
     frame. The agent loop writes one `chat_turn` record when a turn ends,
-    including a turn that the client cancels.
+    including a turn that the client cancels. When `telemetry.content` is
+    `"included"`, it also writes one `chat_turn_content` record for a turn
+    that loaded its configuration.
 
     Args:
         transcript: The verified transcript holding the current query,
@@ -1288,6 +1293,10 @@ async def run_turn(
         record.terminal_reason = error_type
         telemetry.finish(final_state, error_type)
         _write_usage_record(record, transcript, settings.build_sha)
+        # `config` is `None` on a turn that ended before the configuration
+        # was loaded, so such a turn does not write its conversation text.
+        if config is not None and config.telemetry.content == "included":
+            _write_content_record(record, transcript)
         # Counts only Gemini calls that returned `usage_metadata`; streams
         # canceled before their final chunk and timed-out calls are omitted
         # by the SDK even though Gemini may bill them.
@@ -1323,6 +1332,7 @@ async def run_clarification(
         The signed window, or `None` when the turn could not be signed.
     """
     ctx.emit(BlockContentFrame(block=TextBlock(index=0, markdown=question)))
+    ctx.record.answer_text = question
     with ctx.telemetry.phase("finalize"):
         return await _sign_turn(ctx, question, ConversationStateSlots)
 
@@ -1390,6 +1400,25 @@ def _write_usage_record(
     except Exception as error:
         logger.error(
             "Writing the chat_turn record failed with %s",
+            type(error).__name__,
+        )
+
+
+def _write_content_record(record: TurnRecord, transcript: Transcript) -> None:
+    """Writes the `chat_turn_content` record of a turn that has ended.
+
+    As in `_write_usage_record`, a failure does not fail the turn, and the
+    function logs only the type of the exception.
+
+    Args:
+        record: The turn's record.
+        transcript: The verified transcript that the turn ran with.
+    """
+    try:
+        write_structured_record(build_content_record(record, transcript))
+    except Exception as error:
+        logger.error(
+            "Writing the chat_turn_content record failed with %s",
             type(error).__name__,
         )
 

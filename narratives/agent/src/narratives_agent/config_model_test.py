@@ -32,6 +32,9 @@ Covers the per-field rules the parser applies to a configuration document:
 8. The `debug` section fails closed: a section that is not an object, or a
    `debug.report` that is not `off`, `on`, or `flag` after stripping and
    lowercasing, turns the debug report off with one error.
+9. The `telemetry` section fails closed: a section that is not an object, or
+   a `telemetry.content` that is not `excluded` or `included` after stripping
+   and lowercasing, resolves to `excluded` with one error.
 
 And the resolution of each `GeminiRole` to its model, temperature, and
 thinking level, with and without configured values, including the clamp that
@@ -60,6 +63,8 @@ from narratives_agent.config_model import (
     McpConfig,
     Prompts,
     RoleConfig,
+    TelemetryConfig,
+    TelemetryContentMode,
     ThinkingLevels,
     parse_agent_config,
 )
@@ -875,3 +880,66 @@ def test_an_unusable_debug_report_turns_the_report_off(
     assert [
         "'debug.report'" in message for message in _list_errors(caplog)
     ] == [True]
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        pytest.param({}, "excluded", id="section absent"),
+        pytest.param({"telemetry": {}}, "excluded", id="content absent"),
+        pytest.param(
+            {"telemetry": {"content": "excluded"}}, "excluded", id="excluded"
+        ),
+        pytest.param(
+            {"telemetry": {"content": " Included\n"}},
+            "included",
+            id="padded included",
+        ),
+    ],
+)
+def test_a_valid_telemetry_content_is_carried_through(
+    caplog: pytest.LogCaptureFixture,
+    document: dict[str, Any],
+    expected: TelemetryContentMode,
+) -> None:
+    # Test: Parsing of a valid or absent `telemetry.content`.
+    # Situation: The `telemetry` section or its `content` is absent, or
+    #   `content` is a mode with surrounding whitespace and mixed case.
+    # Expectation: The mode is carried through, an absent value is
+    #   `"excluded"`, and the parser does not log a warning or an error.
+    with caplog.at_level(logging.WARNING):
+        parsed = parse_agent_config(document)
+
+    assert parsed.telemetry == TelemetryConfig(content=expected)
+    assert _warnings(caplog) == []
+    assert _list_errors(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("telemetry", "key"),
+    [
+        pytest.param("included", "'telemetry'", id="str section"),
+        pytest.param(None, "'telemetry'", id="null section"),
+        pytest.param(["included"], "'telemetry'", id="list section"),
+        pytest.param({"content": "on"}, "'telemetry.content'", id="unknown"),
+        pytest.param({"content": ""}, "'telemetry.content'", id="empty"),
+        pytest.param({"content": True}, "'telemetry.content'", id="bool"),
+        pytest.param({"content": None}, "'telemetry.content'", id="null"),
+        pytest.param(
+            {"content": ["included"]}, "'telemetry.content'", id="list"
+        ),
+    ],
+)
+def test_a_malformed_telemetry_section_excludes_content(
+    caplog: pytest.LogCaptureFixture, telemetry: object, key: str
+) -> None:
+    # Test: Fail-closed handling of a malformed `telemetry` section.
+    # Situation: `telemetry` is not an object, or `telemetry.content` is an
+    #   unknown or empty string or a value that is not a string.
+    # Expectation: `telemetry.content` resolves to `"excluded"` with one
+    #   error naming the malformed key.
+    with caplog.at_level(logging.WARNING):
+        parsed = parse_agent_config({"telemetry": telemetry})
+
+    assert parsed.telemetry == TelemetryConfig(content="excluded")
+    assert [key in message for message in _list_errors(caplog)] == [True]

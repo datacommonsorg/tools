@@ -96,6 +96,12 @@ Verifies that:
     the `chat_turn` record of that turn.
 19. The `chat_turn` record counts the metadata requests that the server
     sends before a default specification runs as tool calls of the server.
+20. When `telemetry.content` is `"included"`, a turn that loaded its
+    configuration also writes one `chat_turn_content` record. That record
+    holds only the text of the current turn that the server sent to the
+    browser, and the `chat_turn` record and the spans still do not hold any
+    text. A turn that ends before its configuration is loaded does not
+    write the record.
 """
 
 import asyncio
@@ -115,8 +121,14 @@ from typing import Any
 
 import pytest
 from google.genai import types
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
 from narratives_agent import config
+from narratives_agent import telemetry as telemetry_module
 from narratives_agent.analytics.digest import (
     AnalysisDigest,
     RefusedScriptResult,
@@ -136,6 +148,7 @@ from narratives_agent.config_model import (
     DebugConfig,
     GeminiRole,
     Prompts,
+    TelemetryConfig,
 )
 from narratives_agent.gemini import client as gemini_client
 from narratives_agent.gemini.client import (
@@ -236,6 +249,7 @@ from narratives_agent.workflows.transcript import (
     QueryScope,
     SignedWindow,
     Transcript,
+    TranscriptError,
     Turn,
     load_transcript,
 )
@@ -3820,13 +3834,15 @@ async def test_run_synthesis_phase_records_each_chart_with_its_origin(
 async def test_run_synthesis_phase_records_the_charts_of_a_broken_stream(
     monkeypatch: pytest.MonkeyPatch, turn: _Turn
 ) -> None:
-    # Test: The charts on the turn's record when the synthesis phase aborts.
+    # Test: The charts and the answer text on the turn's record when the
+    #   synthesis phase aborts.
     # Situation: The synthesis stream yields a paragraph and a line chart
     #   block over `t1`, which the server resolves and emits, and then
     #   raises `GeminiStreamError`.
     # Expectation: The phase aborts with `SYNTHESIS_STREAM_ERROR`, and the
-    #   turn's record still holds the emitted chart with the origin `model`.
-    #   The server does not append a default chart.
+    #   turn's record still holds the emitted paragraph and the emitted
+    #   chart with the origin `model`. The server does not append a default
+    #   chart.
     async def stream_broken() -> AsyncGenerator[StreamChunk]:
         yield StreamChunk("text", _MODEL_CHART_ANSWER)
         raise GeminiStreamError("HTTP 503", is_retryable=True)
@@ -3842,6 +3858,7 @@ async def test_run_synthesis_phase_records_the_charts_of_a_broken_stream(
         await chat_pipeline.run_synthesis_phase(ctx, discovery)
 
     assert exc_info.value.error_type == ErrorType.SYNTHESIS_STREAM_ERROR
+    assert ctx.record.answer_text == "France is growing."
     (recorded,) = ctx.record.charts
     assert recorded.chart.viz_type == "line"
     assert recorded.origin == "model"
@@ -5475,6 +5492,280 @@ async def test_the_chat_turn_record_does_not_contain_conversation_text(
     assert parsed["tables_truncated"] is False
     assert parsed["tokens"]["interrupted_stream_calls"] == 0
     assert {key: parsed[key] for key in expected} == expected
+
+
+_INCLUDED_CONTENT_CONFIG = AgentConfig(
+    prompts=Prompts(
+        discovery=f"Gather data ({_mark('discovery_prompt')}).",
+        synthesis=f"Write prose ({_mark('synthesis_prompt')}).",
+    ),
+    telemetry=TelemetryConfig(content="included"),
+)
+# The text fields of a `chat_turn_content` record of a turn that did not send
+# any answer text.
+_CONTENT_WITHOUT_ANSWER: JsonObject = {
+    "answer_text": None,
+    "title": None,
+    "chart_titles": [],
+    "follow_up_questions": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("plant_markers", "expected"),
+    [
+        pytest.param(
+            _plant_model_specification_markers,
+            {
+                "answer_text": _mark("answer"),
+                "title": _mark("title"),
+                "chart_titles": [_mark("chart_title")],
+                "follow_up_questions": [_mark("follow_up")],
+            },
+            id="answered with data",
+        ),
+        pytest.param(
+            _plant_unavailable_report_markers,
+            {
+                **_CONTENT_WITHOUT_ANSWER,
+                "answer_text": _mark("answer"),
+                "follow_up_questions": [_mark("follow_up")],
+            },
+            id="answered without data",
+        ),
+        pytest.param(
+            _plant_clarification_markers,
+            {**_CONTENT_WITHOUT_ANSWER, "answer_text": _mark("clarification")},
+            id="clarification",
+        ),
+        pytest.param(
+            _plant_refusal_markers, _CONTENT_WITHOUT_ANSWER, id="refused"
+        ),
+        pytest.param(
+            _plant_failure_markers, _CONTENT_WITHOUT_ANSWER, id="failed"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_chat_turn_content_record_holds_only_the_text_of_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    structured_lines: list[str],
+    plant_markers: Callable[[pytest.MonkeyPatch], tuple[str, ...]],
+    expected: JsonObject,
+) -> None:
+    # Test: The records and spans of a turn when `telemetry.content` is
+    #   `"included"`.
+    # Situation: Marked turns of the test above run with `telemetry.content`
+    #   set to `"included"`: an answer with data, an answer without data, a
+    #   clarification, a refused turn, and a failed turn. The debug report
+    #   is on, and an exporter collects the spans.
+    # Expectation: The server writes the `chat_turn` line and then one
+    #   `chat_turn_content` line. The `chat_turn` line and the spans do not
+    #   contain any marker. The content record has exactly the keys below:
+    #   the IDs and the index of the `chat_turn` record, the marked query,
+    #   and the marked text that the turn sent to the browser. It therefore
+    #   does not hold a thought, a prompt, an earlier turn, the summary, a
+    #   tool argument or result, a refusal or error message, or the text of
+    #   a dropped chart block.
+    monkeypatch.setenv(DEBUG_REPORT_ENV, "on")
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(
+        telemetry_module, "_tracer", provider.get_tracer(__name__)
+    )
+    _use_config(monkeypatch, _INCLUDED_CONTENT_CONFIG)
+    _plant_synthesis_markers(monkeypatch)
+    plant_markers(monkeypatch)
+
+    await chat_pipeline.run_turn(_MARKED_TRANSCRIPT, turn.emit)
+
+    usage_line, content_line = structured_lines
+    assert _MARKER_PREFIX not in usage_line
+    spans = exporter.get_finished_spans()
+    assert spans
+    for span in spans:
+        assert _MARKER_PREFIX not in telemetry_module.format_span(span)
+    usage = json.loads(usage_line)
+    content = json.loads(content_line)
+    expected_record: JsonObject = {
+        "severity": "INFO",
+        "message": "chat turn content",
+        "event": "chat_turn_content",
+        "schema_version": 1,
+        "turn_id": usage["turn_id"],
+        "conversation_id": _CONVERSATION_ID,
+        "turn_index": usage["turn_index"],
+        "query": _mark("query"),
+        **expected,
+        "is_content_truncated": False,
+    }
+    assert content == expected_record
+    assert list(content.keys()) == list(expected_record.keys())
+
+
+@pytest.mark.parametrize(
+    ("is_chat_disabled", "budget_env", "is_config_missing", "expected_reason"),
+    [
+        pytest.param(True, None, False, ErrorType.CHAT_DISABLED, id="chat"),
+        pytest.param(
+            False,
+            DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            False,
+            ErrorType.DAILY_TOKEN_BUDGET_EXHAUSTED,
+            id="daily budget",
+        ),
+        pytest.param(
+            False,
+            HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV,
+            False,
+            ErrorType.HOURLY_TOKEN_BUDGET_EXHAUSTED,
+            id="hourly budget",
+        ),
+        pytest.param(
+            False, None, True, ErrorType.CONFIG_MISSING, id="config missing"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_turn_ending_before_config_load_writes_no_content(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    structured_lines: list[str],
+    is_chat_disabled: bool,
+    budget_env: str | None,
+    is_config_missing: bool,
+    expected_reason: ErrorType,
+) -> None:
+    # Test: The records of a turn that ends before configuration loads.
+    # Situation: Chat is disabled or the daily or hourly token budget is
+    #   exhausted while `telemetry.content` is `"included"`, or the
+    #   configuration is missing. The query is marked.
+    # Expectation: The server writes only the `chat_turn` line, with
+    #   `expected_reason`, and the line does not contain any marker.
+    loaded = (
+        None
+        if is_config_missing
+        else replace(
+            _INCLUDED_CONTENT_CONFIG,
+            chat=ChatConfig(enabled=not is_chat_disabled),
+        )
+    )
+    _use_config(monkeypatch, loaded)
+    if budget_env is not None:
+        monkeypatch.setenv(budget_env, "10")
+        record_token_usage(10)
+        structured_lines.clear()
+
+    await chat_pipeline.run_turn(_MARKED_TRANSCRIPT, turn.emit)
+
+    record = _get_chat_turn_record(structured_lines)
+    assert record["outcome_reason"] == expected_reason
+    assert _MARKER_PREFIX not in json.dumps(record)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_write_the_content_record_does_not_fail_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    structured_lines: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Test: The guard around the `chat_turn_content` record.
+    # Situation: `telemetry.content` is `"included"`, `DEBUG_REPORT` is
+    #   `"on"`, and `build_content_record` raises a `RuntimeError` whose
+    #   message holds text.
+    # Expectation: `run_turn` returns normally, the `chat_turn` record is
+    #   still written, the debug report is still emitted, and one error logs
+    #   only the exception type without its message.
+    detail = "text that must not be logged"
+
+    def fail(*args: object, **_: object) -> None:
+        raise RuntimeError(detail)
+
+    monkeypatch.setenv(DEBUG_REPORT_ENV, "on")
+    _use_config(monkeypatch, _INCLUDED_CONTENT_CONFIG)
+    monkeypatch.setattr(chat_pipeline, "build_content_record", fail)
+
+    with caplog.at_level(logging.ERROR, logger=chat_pipeline.__name__):
+        await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
+
+    assert turn.list_event_names()[-3:] == [
+        "terminal",
+        "follow_ups",
+        "debug_report",
+    ]
+    _get_chat_turn_record(structured_lines)
+    (error,) = [
+        entry
+        for entry in caplog.records
+        if entry.name == chat_pipeline.__name__
+    ]
+    assert error.getMessage() == (
+        "Writing the chat_turn_content record failed with RuntimeError"
+    )
+    assert detail not in caplog.text
+
+
+def test_a_rejected_transcript_writes_no_markers_when_content_is_included(
+    monkeypatch: pytest.MonkeyPatch, structured_lines: list[str]
+) -> None:
+    # Test: `transcript_rejected` remains free of markers when content is
+    #   `"included"`.
+    # Situation: `telemetry.content` is `"included"` and `load_transcript`
+    #   rejects a forged transcript carrying markers.
+    # Expectation: One `transcript_rejected` line is written without any
+    #   marker.
+    _use_config(monkeypatch, _INCLUDED_CONTENT_CONFIG)
+    request = _Request(
+        message=_mark("query"),
+        idempotency_key=_mark("key"),
+        turns=_MARKED_TRANSCRIPT.turns,
+        compacted_summary=_mark("summary"),
+        conversation_id=_CONVERSATION_ID,
+    )
+
+    with pytest.raises(TranscriptError):
+        load_transcript(request)
+
+    (line,) = structured_lines
+    assert json.loads(line)["event"] == "transcript_rejected"
+    assert _MARKER_PREFIX not in line
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_synthesis_writes_emitted_content_when_included(
+    monkeypatch: pytest.MonkeyPatch, turn: _Turn, structured_lines: list[str]
+) -> None:
+    # Test: `chat_turn_content` on a turn canceled mid-synthesis.
+    # Situation: `telemetry.content` is `"included"`, and synthesis emits a
+    #   title and one paragraph followed by an unfinished trailing line
+    #   before raising `asyncio.CancelledError`.
+    # Expectation: `run_turn` re-raises `asyncio.CancelledError`, writes
+    #   `chat_turn` with `terminal_state` `"canceled"`, and writes
+    #   `chat_turn_content` holding only the emitted title and paragraph with
+    #   no follow-up questions.
+    async def stream_then_cancel() -> AsyncGenerator[StreamChunk]:
+        yield StreamChunk("text", "# France\n\nAbout 68 million.\n\nunfinished")
+        raise asyncio.CancelledError
+
+    async def start_synthesis(**_: object) -> AsyncGenerator[StreamChunk]:
+        return stream_then_cancel()
+
+    _use_config(monkeypatch, _INCLUDED_CONTENT_CONFIG)
+    monkeypatch.setattr(chat_pipeline, "async_gemini_stream", start_synthesis)
+
+    with pytest.raises(asyncio.CancelledError):
+        await chat_pipeline.run_turn(_TRANSCRIPT, turn.emit)
+
+    usage_line, content_line = structured_lines
+    assert json.loads(usage_line)["terminal_state"] == "canceled"
+    content = json.loads(content_line)
+    assert content["event"] == "chat_turn_content"
+    assert content["title"] == "France"
+    assert content["answer_text"] == "About 68 million."
+    assert content["follow_up_questions"] == []
 
 
 @pytest.mark.asyncio
