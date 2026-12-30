@@ -480,6 +480,7 @@ def test_the_chat_stream_carries_the_headers_and_streams_each_frame(
         emit: Emit,
         *,
         request_debug: bool = False,
+        request_debug_tables: bool = False,
     ) -> None:
         emit(StatusFrame(phase="discovery", message=DISCOVERY_STATUS))
         try:

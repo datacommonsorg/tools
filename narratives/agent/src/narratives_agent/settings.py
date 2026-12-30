@@ -61,8 +61,9 @@ UNAVAILABLE_MESSAGE_ENV = "UNAVAILABLE_MESSAGE"
 DAILY_TOKEN_BUDGET_PER_INSTANCE_ENV = "DAILY_TOKEN_BUDGET_PER_INSTANCE"
 HOURLY_TOKEN_BUDGET_PER_INSTANCE_ENV = "HOURLY_TOKEN_BUDGET_PER_INSTANCE"
 
-# Environment variable name of the debug report mode override.
+# Environment variable names of the debug report mode and table-row settings.
 DEBUG_REPORT_ENV = "DEBUG_REPORT"
+DEBUG_REPORT_TABLES_ENV = "DEBUG_REPORT_TABLES"
 
 # Environment variable name of the log line format.
 LOG_FORMAT_ENV = "LOG_FORMAT"
@@ -431,6 +432,10 @@ class Settings(BaseSettings):
     # - "flag": emit the report when requested by the client (?debug).
     # - "on": always emit the report and show the debug entry without ?debug.
     debug_report: _DebugReportMode | None = None
+
+    # When true, allows a request with `debug_tables: true` to include cached
+    # table rows in the turn debug report.
+    debug_report_tables: _EnvBool = False
 
     # Optional commit or build SHA surfaced in turn debug reports.
     build_sha: str | None = None

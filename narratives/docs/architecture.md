@@ -454,9 +454,16 @@ How the stream ends:
 - **Debug reporting (`debug_report`):** When debug reporting is enabled for the
   request, `debug_report` follows `terminal` (and `follow_ups`, when present)
   as the last frame of the stream. It is omitted when chat is disabled, an
-  instance's daily or hourly token budget is exhausted, or the client
-  disconnects. The mode is `DEBUG_REPORT` when that variable is set, and
-  otherwise `debug.report` in `agent-config.json`.
+  instance's daily or hourly token budget is exhausted, the client
+  disconnects, or the report cannot be serialized, which the server logs. The
+  mode is `DEBUG_REPORT` when that variable is set, and otherwise
+  `debug.report` in `agent-config.json`. By default, `tables[]` in
+  the debug report carries table metadata without observation rows. When
+  `DEBUG_REPORT_TABLES` is enabled on the server and the request sets
+  `"debug_tables": true`, the server includes every cached table's rows under
+  `"rows"` (each row carries `place_dcid`, `place_name`, `date`, and `value`,
+  and an empty 0-row table serializes `"rows":[]`). The `debug_report` frame
+  is encoded as compact JSON.
 
 ## Stateless multi-turn conversations
 

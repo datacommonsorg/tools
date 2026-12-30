@@ -29,6 +29,9 @@ Verifies these behaviors in `debug_report`:
 9. `role_configs` captures all 5 roles and clamps levels without secrets.
 10. `prompt_hashes` hashes all prompt slots and packaged contracts.
 11. `build_sha` is propagated and serialized.
+12. `iter_debug_report_json` yields the report as compact JSON, with every
+    row of fetched, empty, and derived tables when rows are enabled and
+    without a `rows` key otherwise.
 """
 
 import hashlib
@@ -71,6 +74,7 @@ from narratives_agent.workflows.debug_report import (
     DebugStepRefusalDiagnostic,
     DebugTimeoutDiagnostic,
     build_debug_report,
+    iter_debug_report_json,
     should_emit_debug_report,
     truncate_debug_text,
 )
@@ -1219,3 +1223,107 @@ def test_build_debug_report_serializes_direct_token_call_traffic_type() -> None:
     assert [
         call["traffic_type"] for call in calls_payload if isinstance(call, dict)
     ] == ["PROVISIONED_THROUGHPUT", None, None]
+
+
+def test_build_debug_report_sanitizes_non_finite_tool_call_values() -> None:
+    # Test: Finite JSON sanitization of `tool_calls` in `DebugReport.to_dict`.
+    # Situation: `record.loop_result.tool_calls` contains an entry whose
+    #   nested argument map holds `float("nan")` and `float("inf")`.
+    # Expectation: `DebugReport.to_dict()` converts non-finite floats to
+    #   `None` via `json_safe`.
+    record = _make_record()
+    record.loop_result = DiscoveryResult(
+        tool_calls=[
+            {
+                "name": "fetch_observations",
+                "arguments": {
+                    "threshold": float("nan"),
+                    "upper_bound": float("inf"),
+                },
+                "status": "success",
+            }
+        ]
+    )
+
+    payload = build_debug_report(record).to_dict()
+
+    assert payload["tool_calls"] == [
+        {
+            "name": "fetch_observations",
+            "arguments": {"threshold": None, "upper_bound": None},
+            "status": "success",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row_counts", "include_table_rows"),
+    [
+        pytest.param({"t1": 5, "t2": 0, "s1": 1}, True, id="rows-enabled"),
+        pytest.param({"t1": 5, "t2": 0, "s1": 1}, False, id="rows-disabled"),
+        pytest.param({}, True, id="no-tables"),
+    ],
+)
+def test_iter_debug_report_json_adds_table_rows_in_batches(
+    monkeypatch: pytest.MonkeyPatch,
+    row_counts: dict[str, int],
+    include_table_rows: bool,
+) -> None:
+    # Test: JSON encoding of the report with and without table rows.
+    # Situation: The row batch size is 2. The cache holds a fetched table of
+    #   5 rows, an empty fetched table, and a derived table of 1 row, or no
+    #   tables.
+    # Expectation: The JSON is compact. With rows enabled, each table has
+    #   every row under `rows` (`[]` for the empty table), emitted in batches
+    #   of at most 2 rows. With rows disabled, no table has a `rows` key.
+    #   Apart from `rows`, the JSON equals `report.to_dict()`.
+    monkeypatch.setattr(
+        "narratives_agent.workflows.debug_report.DEBUG_ROW_BATCH_SIZE", 2
+    )
+    record = _make_record()
+    for table_id, row_count in row_counts.items():
+        rows = tuple(
+            ObservationRow(
+                "country/USA", "United States", str(2000 + year), float(year)
+            )
+            for year in range(row_count)
+        )
+        entry = CachedTable(table_id=table_id, table=_make_table(rows=rows))
+        if table_id.startswith("s"):
+            record.cache.store_derived(entry)
+        else:
+            record.cache.store_fetched(entry)
+    report = build_debug_report(record, include_table_rows=include_table_rows)
+
+    chunks = list(iter_debug_report_json(report))
+    if include_table_rows and row_counts:
+        batch_sizes = [
+            len(json.loads(f"[{chunk.lstrip(',')}]"))
+            for chunk in chunks
+            if '"place_dcid"' in chunk
+        ]
+        assert batch_sizes == [2, 2, 1, 1]
+    text = "".join(chunks)
+
+    payload = json.loads(text)
+    assert text == json.dumps(payload, separators=(",", ":"))
+    rows_by_table = {
+        table["table_id"]: table.pop("rows", None)
+        for table in payload["tables"]
+    }
+    assert payload == report.to_dict()
+    expected: dict[str, list[JsonObject] | None] = {
+        table_id: [
+            {
+                "place_dcid": "country/USA",
+                "place_name": "United States",
+                "date": str(2000 + year),
+                "value": float(year),
+            }
+            for year in range(row_count)
+        ]
+        for table_id, row_count in row_counts.items()
+    }
+    if not include_table_rows:
+        expected = dict.fromkeys(row_counts)
+    assert rows_by_table == expected

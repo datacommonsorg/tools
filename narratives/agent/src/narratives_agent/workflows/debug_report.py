@@ -19,10 +19,11 @@ without exposing untyped internal maps or sensitive conversation content.
 """
 
 import hashlib
-from collections.abc import Mapping
+import json
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, cast
 
 from narratives_agent.analytics.digest import (
     AnalysisDigest,
@@ -30,10 +31,10 @@ from narratives_agent.analytics.digest import (
 )
 from narratives_agent.analytics.metrics import ScriptName
 from narratives_agent.analytics.summarize import SUMMARY_PLACE_LIST_CAP
-from narratives_agent.analytics.tables import ObservationTable
+from narratives_agent.analytics.tables import ObservationRow, ObservationTable
 from narratives_agent.config_model import PROMPT_SLOTS, AgentConfig, GeminiRole
 from narratives_agent.gemini.schemas import QueryPattern
-from narratives_agent.json_value import JsonObject, json_safe
+from narratives_agent.json_value import JsonObject, JsonValue, json_safe
 from narratives_agent.settings import DebugReportMode
 from narratives_agent.telemetry import (
     NESTED_PHASES,
@@ -62,6 +63,7 @@ from narratives_agent.workflows.turn_record import (
 )
 
 __all__ = [
+    "DEBUG_ROW_BATCH_SIZE",
     "MAX_DEBUG_TEXT_CHARS",
     "DebugCappedText",
     "DebugCoverageSummary",
@@ -80,12 +82,16 @@ __all__ = [
     "SourceSelection",
     "build_debug_diagnostic",
     "build_debug_report",
+    "iter_debug_report_json",
     "should_emit_debug_report",
     "truncate_debug_text",
 ]
 
 # Maximum character count preserved for debug prompt and raw output text.
 MAX_DEBUG_TEXT_CHARS = 32_000
+
+# Maximum number of table rows that one JSON encoder call serializes.
+DEBUG_ROW_BATCH_SIZE = 2_000
 
 type DebugTerminalState = Literal["complete", "refused", "error"]
 type SourceSelection = Literal["chosen", "server_default", "derived"]
@@ -230,6 +236,7 @@ class DebugTableRecord:
     source: DebugSourceRecord | None
     date_range: tuple[str, str] | None
     row_count: int
+    rows: tuple[ObservationRow, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -402,7 +409,10 @@ class DebugReport:
     build_sha: str | None = None
 
     def to_dict(self) -> JsonObject:
-        """Serializes the report to a finite snake_case JSON object."""
+        """Serializes the report to a finite snake_case JSON object.
+
+        Table rows are not included. `iter_debug_report_json` adds them.
+        """
         return {
             "turn_id": self.turn_id,
             "terminal_state": self.terminal_state,
@@ -496,7 +506,7 @@ class DebugReport:
                 {"phase": t.phase, "text": t.text, "round": t.round_number}
                 for t in self.thoughts
             ],
-            "tool_calls": [dict(call) for call in self.tool_calls],
+            "tool_calls": [json_safe(call) for call in self.tool_calls],
             "rejected_specifications": [
                 {
                     "round": item.round_number,
@@ -590,6 +600,49 @@ class DebugReport:
         }
 
 
+def iter_debug_report_json(report: DebugReport) -> Iterator[str]:
+    """Yields the report as compact JSON text, with table rows in batches.
+
+    The JSON is `report.to_dict()` with `tables` as the last key and a `rows`
+    array on each table that has rows. Yielded chunks are single-line ASCII
+    JSON with no raw line breaks. Each encoder call covers at most
+    `DEBUG_ROW_BATCH_SIZE` rows and holds the GIL until it returns, so a
+    worker thread that joins the chunks blocks the event loop for one batch
+    at a time.
+
+    Raises:
+        TypeError: A value cannot be represented in JSON.
+        ValueError: A float is not finite.
+    """
+    encoder = json.JSONEncoder(
+        separators=(",", ":"), allow_nan=False, ensure_ascii=True
+    )
+    payload = report.to_dict()
+    table_payloads = cast("list[JsonValue]", payload.pop("tables"))
+    yield encoder.encode(payload)[:-1] + ',"tables":['
+    for index, (table, table_payload) in enumerate(
+        zip(report.tables, table_payloads, strict=True)
+    ):
+        table_json = ("," if index else "") + encoder.encode(table_payload)
+        if table.rows is None:
+            yield table_json
+            continue
+        yield table_json[:-1] + ',"rows":['
+        for start in range(0, len(table.rows), DEBUG_ROW_BATCH_SIZE):
+            batch = [
+                {
+                    "place_dcid": row.place_dcid,
+                    "place_name": row.place_name,
+                    "date": row.date,
+                    "value": row.value,
+                }
+                for row in table.rows[start : start + DEBUG_ROW_BATCH_SIZE]
+            ]
+            yield ("," if start else "") + encoder.encode(batch)[1:-1]
+        yield "]}"
+    yield "]}"
+
+
 def _resolve_place_name(table: ObservationTable, dcid: str) -> str:
     """Resolves place name from table place names, row place names, or dcid."""
     if name := table.place_names.get(dcid):
@@ -601,7 +654,10 @@ def _resolve_place_name(table: ObservationTable, dcid: str) -> str:
 
 
 def _build_debug_table_record(
-    entry: CachedTable, *, used_in_answer: bool
+    entry: CachedTable,
+    *,
+    used_in_answer: bool,
+    include_rows: bool,
 ) -> DebugTableRecord:
     """Builds a DebugTableRecord from a cached table entry."""
     table = entry.table
@@ -670,6 +726,7 @@ def _build_debug_table_record(
         source=source,
         date_range=date_range,
         row_count=len(table.rows),
+        rows=table.rows if include_rows else None,
     )
 
 
@@ -727,6 +784,7 @@ def build_debug_report(
     *,
     config: AgentConfig | None = None,
     build_sha: str | None = None,
+    include_table_rows: bool = False,
 ) -> DebugReport:
     """Builds the structured debug report of a turn from its record.
 
@@ -735,6 +793,8 @@ def build_debug_report(
             and terminal state and reason.
         config: Loaded agent configuration used to snapshot roles and prompts.
         build_sha: Build or commit SHA identifying the running image.
+        include_table_rows: Whether to include every observation row on each
+            cached table record.
 
     Returns:
         The validated DebugReport dataclass.
@@ -787,6 +847,7 @@ def build_debug_report(
                 _build_debug_table_record(
                     entry,
                     used_in_answer=table_id in record.used_table_ids,
+                    include_rows=include_table_rows,
                 )
             )
 

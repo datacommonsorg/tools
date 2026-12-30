@@ -225,7 +225,7 @@ and continues the turn with the tools the server provides, and
 The `/agent/health` response also reports `debug_report` (`"off"`, `"flag"`, or
 `"on"`), the effective turn debug report mode: `DEBUG_REPORT` when it is set,
 and otherwise `debug.report` in `agent-config.json` (see
-[Turn debug reports](#turn-debug-reports-debug_report-and-build_sha)).
+[Turn debug reports](#turn-debug-reports-debug_report-debug_report_tables-and-build_sha)).
 
 ## Customizing your instance
 
@@ -753,7 +753,7 @@ key is set:
 - `https://www.gstatic.com/recaptcha/`
 - `https://recaptcha.google.com/recaptcha/`
 
-### Turn debug reports (`DEBUG_REPORT` and `BUILD_SHA`)
+### Turn debug reports (`DEBUG_REPORT`, `DEBUG_REPORT_TABLES`, and `BUILD_SHA`)
 
 The agent can emit a typed `debug_report` SSE frame at the end of each chat
 turn to expose operational telemetry, timings, token counts, cached tables,
@@ -790,6 +790,21 @@ remove the variable to return control to `agent-config.json`.
 - `BUILD_SHA`: Optional commit or build identifier (supplied at build time with
   `--build-arg BUILD_SHA=...` or as a runtime environment variable) surfaced in
   debug reports to identify the deployed revision.
+- `DEBUG_REPORT_TABLES`: Optional boolean environment variable (default
+  `false`) that allows callers to request cached observation rows on
+  `debug_report.tables[]`. The server includes rows only when the turn emits a
+  debug report, `DEBUG_REPORT_TABLES` is enabled (`1`, `true`, or `yes`), and
+  the chat request sets `"debug_tables": true`. The browser UI never sends
+  `"debug_tables": true`. Turns with large tables can produce very large SSE
+  frames and consume hundreds of megabytes of memory, exceeding the default
+  `512Mi` container limit. Enable this variable only in evaluation or
+  non-public environments, and deploy with higher container memory and low
+  concurrency (for example, 1 to 2 concurrent requests per `2Gi` instance, or
+  `4Gi` for parallel evaluation workers). The server encodes the rows in
+  batches in a worker thread, so other streams on the instance are paused only
+  briefly. If the client disconnects during encoding, the worker thread stops
+  at the next batch boundary or before joining the final frame, so it finishes
+  at most the batch or join already in progress.
 
 ### Tearing down a deployment
 

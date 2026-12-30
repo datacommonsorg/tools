@@ -21,8 +21,9 @@ Verifies that `Settings`:
    `static_root` that equals or contains `agent_root`.
 5. Reads `defaults_dir` from the environment, and otherwise resolves it to
    the copy staged under `agent_root` or to the repository copy beside it.
-6. Defaults `google_genai_use_vertexai` to `False`, and parses an explicit
-   value after stripping and lowercasing it.
+6. Defaults `_EnvBool` settings (`google_genai_use_vertexai` and
+   `debug_report_tables`) to `False`, and parses an explicit value after
+   stripping and lowercasing it.
 7. Leaves `enable_chat` `None` and `unavailable_title` and
    `unavailable_message` empty when their variables are unset, and parses an
    explicit value.
@@ -60,6 +61,7 @@ from narratives_agent.settings import (
     DC_WEB_COMPONENT_API_ROOT_ENV,
     DC_WEB_COMPONENT_URL_ENV,
     DEBUG_REPORT_ENV,
+    DEBUG_REPORT_TABLES_ENV,
     DEFAULT_WEB_COMPONENT_API_ROOT,
     DEFAULT_WEB_COMPONENT_URL,
     ENABLE_CHAT_ENV,
@@ -294,6 +296,21 @@ def test_defaults_dir_falls_back_to_the_repository_copy(
 
 
 @pytest.mark.parametrize(
+    ("env_name", "field_name"),
+    [
+        pytest.param(
+            "GOOGLE_GENAI_USE_VERTEXAI",
+            "google_genai_use_vertexai",
+            id="vertexai",
+        ),
+        pytest.param(
+            DEBUG_REPORT_TABLES_ENV,
+            "debug_report_tables",
+            id="debug-report-tables",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [
         pytest.param(None, False, id="unset"),
@@ -305,18 +322,23 @@ def test_defaults_dir_falls_back_to_the_repository_copy(
         pytest.param("on", False, id="unrecognized"),
     ],
 )
-def test_google_genai_use_vertexai_parses_truthy_values(
-    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: bool
+def test_env_bool_settings_parse_truthy_values(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    field_name: str,
+    raw: str | None,
+    expected: bool,
 ) -> None:
-    # Test: Default and parsing of `GOOGLE_GENAI_USE_VERTEXAI`.
-    # Situation: `GOOGLE_GENAI_USE_VERTEXAI` is unset, or set to a truthy or
-    #   non-truthy string, with or without surrounding whitespace.
+    # Test: Default and parsing of `_EnvBool` settings.
+    # Situation: `GOOGLE_GENAI_USE_VERTEXAI` or `DEBUG_REPORT_TABLES` is unset,
+    #   or set to a truthy or non-truthy string, with or without surrounding
+    #   whitespace.
     # Expectation: When unset or set to any value other than "1", "true", or
-    #   "yes" (in any case), Vertex AI mode is disabled; those three values
-    #   enable it.
-    env = {} if raw is None else {"GOOGLE_GENAI_USE_VERTEXAI": raw}
+    #   "yes" (in any case), the setting is `False`. Those three values set it
+    #   to `True`.
+    env = {} if raw is None else {env_name: raw}
     settings = _read_settings(monkeypatch, env)
-    assert settings.google_genai_use_vertexai is expected
+    assert getattr(settings, field_name) is expected
 
 
 @pytest.mark.parametrize(

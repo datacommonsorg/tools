@@ -29,13 +29,21 @@ Verifies that:
 4. A heartbeat frame is sent while the turn is idle.
 5. A client disconnect cancels the turn before the response ends, under ASGI
    spec 2.3 and 2.4, without relying on the garbage collector.
+6. The optional `debug` flag is validated and forwarded to `run_turn`, and the
+   optional `debug_tables` flag is forwarded with a `False` default.
+7. `DebugReportFrame` payloads are sent as compact pre-encoded SSE bytes
+   matching `ServerSentEvent.encode()`, encoding stops between chunks when the
+   stream is canceled, and a frame that cannot be serialized is omitted.
 """
 
 import asyncio
 import gc
 import json
+import logging
 import re
+import threading
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -44,9 +52,12 @@ from fastapi.testclient import TestClient
 from sse_starlette import ServerSentEvent
 from starlette.types import Message
 
+from narratives_agent.analytics.provenance import Provenance
+from narratives_agent.analytics.tables import ObservationRow, ObservationTable
 from narratives_agent.config_model import AgentConfig
 from narratives_agent.gemini.schemas import QueryClassification
 from narratives_agent.server.routes import chat
+from narratives_agent.telemetry import TurnTelemetry
 from narratives_agent.workflows import (
     chat_pipeline,
 )
@@ -60,9 +71,14 @@ from narratives_agent.workflows.chat_pipeline import (
     SynthesisPhaseResult,
 )
 from narratives_agent.workflows.classify import Admitted
+from narratives_agent.workflows.debug_report import (
+    build_debug_report,
+    iter_debug_report_json,
+)
 from narratives_agent.workflows.messages import DISCOVERY_STATUS
 from narratives_agent.workflows.sse_frames import (
     BlockContentFrame,
+    DebugReportFrame,
     SseFrame,
     StatusFrame,
     TerminalCompleteFrame,
@@ -77,6 +93,8 @@ from narratives_agent.workflows.transcript import (
     Transcript,
     finalize_turn,
 )
+from narratives_agent.workflows.turn_cache import CachedTable
+from narratives_agent.workflows.turn_record import TurnRecord
 
 _IDEMPOTENCY_KEY = "test-idempotency-key"
 _CONVERSATION_ID = "0123456789abcdef0123456789abcdef"
@@ -101,6 +119,7 @@ class _Turn:
     def __init__(self) -> None:
         self.calls: list[Transcript] = []
         self.request_debugs: list[bool] = []
+        self.request_debug_tables: list[bool] = []
 
     async def __call__(
         self,
@@ -108,9 +127,11 @@ class _Turn:
         emit: Emit,
         *,
         request_debug: bool = False,
+        request_debug_tables: bool = False,
     ) -> None:
         self.calls.append(transcript)
         self.request_debugs.append(request_debug)
+        self.request_debug_tables.append(request_debug_tables)
         for frame in _FRAMES:
             emit(frame)
 
@@ -515,6 +536,7 @@ def test_client_disconnect_cancels_the_turn_before_the_response_ends(
         emit: Emit,
         *,
         request_debug: bool = False,
+        request_debug_tables: bool = False,
     ) -> None:
         emit(ThoughtFrame(thought="...", phase="discovery"))
         try:
@@ -609,6 +631,7 @@ def test_heartbeat_frames_are_sent_while_the_turn_is_idle(
         emit: Emit,
         *,
         request_debug: bool = False,
+        request_debug_tables: bool = False,
     ) -> None:
         emit(_STATUS)
         async with asyncio.timeout(1):
@@ -672,6 +695,30 @@ def test_invalid_debug_flag_returns_422_before_running_turn(
 
     assert response.status_code == 422
     assert turn.calls == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        pytest.param({"debug_tables": True}, True, id="present"),
+        pytest.param({"debug_tables": False}, False, id="false"),
+        pytest.param({}, False, id="omitted"),
+    ],
+)
+def test_debug_tables_flag_is_forwarded_to_run_turn(
+    turn: _Turn, client: TestClient, fields: dict[str, bool], expected: bool
+) -> None:
+    # Test: Forwarding of the debug_tables flag to run_turn.
+    # Situation: A chat request sets "debug_tables" to True or False, or omits
+    #   the field.
+    # Expectation: run_turn receives the matching boolean, defaulting to False
+    #   when omitted.
+    response = client.post(
+        "/agent/chat/stream", json={"message": "Hello", **fields}
+    )
+
+    assert response.status_code == 200
+    assert turn.request_debug_tables == [expected]
 
 
 def _make_transcript() -> Transcript:
@@ -745,6 +792,7 @@ async def test_closing_turn_events_during_follow_ups_logs_canceled(
     seen_events: list[str] = []
 
     async for event in events:
+        assert isinstance(event, ServerSentEvent)
         assert event.event is not None
         seen_events.append(event.event)
         if event.event == "terminal":
@@ -788,9 +836,15 @@ async def test_closing_turn_events_after_follow_ups_are_queued_logs_emitted(
         emit: Emit,
         *,
         request_debug: bool = False,
+        request_debug_tables: bool = False,
     ) -> None:
         try:
-            await real_run_turn(transcript, emit, request_debug=request_debug)
+            await real_run_turn(
+                transcript,
+                emit,
+                request_debug=request_debug,
+                request_debug_tables=request_debug_tables,
+            )
         finally:
             turn_finished.set()
 
@@ -800,6 +854,7 @@ async def test_closing_turn_events_after_follow_ups_are_queued_logs_emitted(
     seen_events: list[str] = []
 
     async for event in events:
+        assert isinstance(event, ServerSentEvent)
         assert event.event is not None
         seen_events.append(event.event)
         if event.event == "terminal":
@@ -815,3 +870,184 @@ async def test_closing_turn_events_after_follow_ups_are_queued_logs_emitted(
     assert record["terminal_state"] == "complete"
     assert record["follow_ups_emitted"] == 2
     assert record["follow_ups_canceled"] is False
+
+
+def test_debug_report_frame_is_sent_as_compact_pre_encoded_sse_bytes(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    # Test: SSE framing of a `DebugReportFrame` that carries table rows.
+    # Situation: A turn emits a `StatusFrame`, a `TerminalCompleteFrame`, and a
+    #   `DebugReportFrame` whose table row has non-ASCII and CR/LF text.
+    # Expectation: The stream ends with the bytes of
+    #   `ServerSentEvent(data=compact_json, event="debug_report",
+    #   id="3").encode()`.
+    place_name = "S\u00e3o Paulo\r\nMetro"
+    record = TurnRecord(telemetry=TurnTelemetry(turn_id="turn-rows"))
+    record.cache.store_fetched(
+        CachedTable(
+            table_id="t1",
+            table=ObservationTable(
+                variable_dcid="Count_Person",
+                variable_name="Population",
+                unit=None,
+                scaling_factor=None,
+                provenance=Provenance(),
+                rows=(ObservationRow("country/BRA", place_name, "2022", 1.0),),
+                requested_places=("country/BRA",),
+                place_names={"country/BRA": place_name},
+            ),
+        )
+    )
+    report = build_debug_report(record, include_table_rows=True)
+
+    async def turn_with_debug_report(
+        transcript: Transcript,
+        emit: Emit,
+        *,
+        request_debug: bool = False,
+        request_debug_tables: bool = False,
+    ) -> None:
+        emit(_STATUS)
+        emit(_UNSIGNED_COMPLETE)
+        emit(DebugReportFrame(report=report))
+
+    monkeypatch.setattr(chat, "run_turn", turn_with_debug_report)
+
+    response = client.post("/agent/chat/stream", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    assert response.content.endswith(
+        ServerSentEvent(
+            data="".join(iter_debug_report_json(report)),
+            event="debug_report",
+            id="3",
+        ).encode()
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_fields",
+    [
+        pytest.param({"duration_ms": float("nan")}, id="non-finite-float"),
+        pytest.param(
+            {"tool_calls": ({"arguments": object()},)}, id="non-json-value"
+        ),
+    ],
+)
+def test_debug_report_serialization_error_logs_and_finishes_stream_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+    bad_fields: dict[str, Any],
+) -> None:
+    # Test: `DebugReportFrame` serialization failure does not break the stream.
+    # Situation: A turn emits `_STATUS`, `_UNSIGNED_COMPLETE`, and a
+    #   `DebugReportFrame` whose report holds a non-finite float or a value
+    #   that JSON cannot represent.
+    # Expectation: `_turn_events` logs the exception, omits the failed
+    #   `debug_report` frame, and completes the HTTP 200 SSE stream cleanly
+    #   with the earlier `status` and `terminal` frames intact.
+    bad_report = replace(
+        build_debug_report(
+            TurnRecord(telemetry=TurnTelemetry(turn_id="turn-bad-debug"))
+        ),
+        **bad_fields,
+    )
+
+    async def turn_with_bad_debug_report(
+        transcript: Transcript,
+        emit: Emit,
+        *,
+        request_debug: bool = False,
+        request_debug_tables: bool = False,
+    ) -> None:
+        emit(_STATUS)
+        emit(_UNSIGNED_COMPLETE)
+        emit(DebugReportFrame(report=bad_report))
+
+    monkeypatch.setattr(chat, "run_turn", turn_with_bad_debug_report)
+
+    with caplog.at_level(logging.ERROR, logger=chat.__name__):
+        response = client.post(
+            "/agent/chat/stream",
+            json={"message": "Hello", "debug": True},
+        )
+
+    assert response.status_code == 200
+    assert response.content == (
+        ServerSentEvent(
+            data=json.dumps(_STATUS.payload()), event="status", id="1"
+        ).encode()
+        + ServerSentEvent(
+            data=json.dumps(_UNSIGNED_COMPLETE.payload()),
+            event="terminal",
+            id="2",
+        ).encode()
+    )
+    assert any(
+        "Failed to serialize debug_report frame" in record.getMessage()
+        and "turn-bad-debug" in record.getMessage()
+        and record.exc_info is not None
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_closing_turn_events_stops_debug_report_encoding_between_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Test: Cooperative cancellation of `DebugReportFrame` worker encoding.
+    # Situation: A turn emits a `DebugReportFrame`, and the chunk generator
+    #   pauses while the caller cancels `_turn_events`.
+    # Expectation: `_turn_events` sets the cancellation event so the worker
+    #   stops without pulling the third chunk.
+    report = build_debug_report(
+        TurnRecord(telemetry=TurnTelemetry(turn_id="turn-cancel-debug"))
+    )
+    entered = threading.Event()
+    proceed = threading.Event()
+    finished = threading.Event()
+    yielded: list[str] = []
+
+    def slow_chunks(_report: object) -> Iterator[str]:
+        try:
+            yielded.append("first")
+            yield '{"a":1'
+            entered.set()
+            assert proceed.wait(timeout=2)
+            yielded.append("second")
+            yield ',"b":2'
+            yielded.append("third")
+            yield "}"
+        finally:
+            finished.set()
+
+    async def turn_with_debug_report(
+        transcript: Transcript,
+        emit: Emit,
+        *,
+        request_debug: bool = False,
+        request_debug_tables: bool = False,
+    ) -> None:
+        emit(DebugReportFrame(report=report))
+
+    monkeypatch.setattr(chat, "run_turn", turn_with_debug_report)
+    monkeypatch.setattr(chat, "iter_debug_report_json", slow_chunks)
+
+    events = chat._turn_events(_make_transcript())
+
+    async def read_first() -> object:
+        return await anext(events)
+
+    reader = asyncio.create_task(read_first())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        await events.aclose()
+    finally:
+        proceed.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+
+    assert yielded == ["first", "second"]
